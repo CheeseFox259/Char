@@ -13,6 +13,14 @@ struct ObservationGenerationChecks {
         try check(current.accepts(.claudeCode, from: suspendedBatch), "unchanged adapter batch must survive")
         try check(!current.accepts(.pi, from: disabled))
         try check(current.accepts(.pi, from: current), "fresh reloaded stream must be accepted")
+        var canonical = ObservationGeneration(enabled: [.codexDesktop], at: now)
+        let legacy = canonical
+        canonical.configure(enabled: [.codexDesktop], externallyMonitored: [.codexDesktop], at: now.addingTimeInterval(1))
+        try check(canonical.enabled.contains(.codexDesktop), "native provider hid the original Codex bubble")
+        try check(!canonical.localEnabled.contains(.codexDesktop), "native provider competes with legacy transcript observations")
+        try check(!canonical.accepts(.codexDesktop, from: legacy), "old transcript batch survived provider replacement")
+        canonical.configure(enabled: [.codexDesktop], at: now.addingTimeInterval(2))
+        try check(canonical.localEnabled.contains(.codexDesktop), "restoring built-in provider did not restore transcript observations")
         let router = AttentionRouter(startedAt: now, settings: CharSettings(filterSeconds: 0))
         let suspendedEvents = [WorkEnd.pi, .claudeCode].map { end in
             ObservationEvent(key: SessionKey(workEnd: end, nativeID: "suspended-batch"),

@@ -1,4 +1,4 @@
-import { observation, appendObservation } from './event-writer.mjs';
+import { observation, appendObservation, terminalTarget } from './event-writer.mjs';
 
 /** Passive observer for Pi 1.0's final settlement and blocking UI events. */
 export function createCharExtension({ eventsFile }) {
@@ -9,10 +9,10 @@ export function createCharExtension({ eventsFile }) {
     async function emit(ctx, event, reason) {
       const sessionID = ctx.sessionManager.getSessionId();
       if (!sessionID) return;
-      const target = { bundleIdentifier: 'dev.warp.Warp-Stable', processID: process.pid,
+      const target = terminalTarget({ bundleIdentifier: 'dev.warp.Warp-Stable', processID: process.pid,
         ...(ctx.sessionManager.getSessionFile() ? { sourcePath: ctx.sessionManager.getSessionFile() } : {}),
         ...(process.env.TMUX_PANE ? { tmuxPaneID: process.env.TMUX_PANE } : {}),
-      };
+      });
       const kind = event === 'settled' ? reason : event;
       try {
         appendObservation(eventsFile, observation('pi', sessionID, target, Date.now(), kind));

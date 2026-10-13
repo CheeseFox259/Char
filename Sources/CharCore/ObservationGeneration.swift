@@ -5,19 +5,21 @@ import Foundation
 public struct ObservationGeneration: Sendable {
     public private(set) var revision: UInt64 = 0
     public private(set) var enabled: Set<WorkEnd>
+    public private(set) var localEnabled: Set<WorkEnd>
     public private(set) var generations: [WorkEnd: UInt64] = [:]
     public private(set) var activatedAt: [WorkEnd: Date] = [:]
     public private(set) var changedAt: Date
     public init(enabled: Set<WorkEnd> = Set(WorkEnd.allCases), at date: Date = Date()) {
-        self.enabled = enabled; changedAt = date
+        self.enabled = enabled; localEnabled = enabled; changedAt = date
     }
-    public mutating func configure(enabled next: Set<WorkEnd>, at date: Date) {
+    public mutating func configure(enabled next: Set<WorkEnd>, externallyMonitored: Set<WorkEnd> = [], at date: Date) {
         revision += 1
-        for end in enabled.symmetricDifference(next) {
+        let nextLocal = next.subtracting(externallyMonitored)
+        for end in enabled.symmetricDifference(next).union(localEnabled.symmetricDifference(nextLocal)) {
             generations[end] = revision
             if next.contains(end) { activatedAt[end] = date }
         }
-        enabled = next; changedAt = date
+        enabled = next; localEnabled = nextLocal; changedAt = date
     }
     public func accepts(_ end: WorkEnd, from batch: ObservationGeneration) -> Bool {
         enabled.contains(end) && batch.enabled.contains(end) && generations[end, default: 0] == batch.generations[end, default: 0]

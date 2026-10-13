@@ -19,7 +19,7 @@ do {
         // Validate using production import, without conflicting with default protocols.
         // The user's actual catalog still decides duplicate/conflicting capabilities.
         for entry in store.entries { try store.setEnabled(false, for: entry.id) }
-        let entry = try store.importPackage(at: source)
+        let entry = try store.importPackage(at: source, replacingExisting: true)
         print("VALID integration: \(entry.id)")
         print("Temporary catalog only; installed catalog conflicts are checked on import.")
     }

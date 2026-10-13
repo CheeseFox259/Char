@@ -60,6 +60,7 @@ public struct ForegroundSnapshot: Equatable, Sendable {
     private let apps: any ApplicationRuntime
     private let tabbit: any TabbitControlling
     private let vscode: any VSCodeControlling
+    private let warp: (any WarpControlling)?
     private var plugins = IntegrationPluginStore.builtIns
     public func configure(plugins: [IntegrationPlugin]) { self.plugins = plugins }
     private func preciseReturn(for bundleID: String) -> IntegrationPlugin? {
@@ -67,14 +68,15 @@ public struct ForegroundSnapshot: Equatable, Sendable {
     }
     private var anchors: [String: Captured] = [:]
 
-    public init(apps: any ApplicationRuntime, tabbit: any TabbitControlling, vscode: any VSCodeControlling) {
+    public init(apps: any ApplicationRuntime, tabbit: any TabbitControlling, vscode: any VSCodeControlling, warp: (any WarpControlling)? = nil) {
         self.apps = apps
         self.tabbit = tabbit
         self.vscode = vscode
+        self.warp = warp
     }
 
     public convenience init() {
-        self.init(apps: WorkspaceRuntime(), tabbit: TabbitAppleScript(), vscode: VSCodeSocketBridge())
+        self.init(apps: WorkspaceRuntime(), tabbit: TabbitAppleScript(), vscode: VSCodeSocketBridge(), warp: WarpControl())
     }
 
     public func foreground() -> ForegroundSnapshot? { apps.foreground() }
@@ -88,10 +90,29 @@ public struct ForegroundSnapshot: Equatable, Sendable {
         return await integration.requestPermission()
     }
 
-    /// A visit never opens a native session URI or selects a Warp pane.
     public func activate(workEnd: WorkEnd, target: SessionTarget) async -> NavigationOutcome {
-        guard let bundleID = plugins.first(where: { $0.workEnd == workEnd })?.bundleIdentifier else { return .unavailable }
+        guard let configured = plugins.first(where: { $0.workEnd == workEnd })?.bundleIdentifier else { return .unavailable }
+        let terminal = [Self.warpBundleID, "dev.warp.WarpOss"]
+        let bundleID = terminal.contains(configured) && terminal.contains(target.bundleIdentifier) ? target.bundleIdentifier : configured
+        let deadline = Date().addingTimeInterval(3)
+        if let uuid = target.terminalSessionUUID, target.tmuxPaneID == nil, terminal.contains(bundleID), let warp,
+           let pane = await warp.find(uuid: uuid, bundleID: bundleID, until: deadline), pane.uuid == uuid,
+           apps.isRunning(bundleID: bundleID, processID: pane.processID),
+           await apps.activate(bundleID: bundleID, preferredProcessID: pane.processID) {
+            if await warp.focus(pane, until: deadline),
+               await warp.focusedUUID(bundleID: bundleID, processID: pane.processID, until: deadline) == uuid,
+               apps.foregroundApplication()?.processID == pane.processID { return .exact }
+            return .fallback
+        }
         return await apps.activate(bundleID: bundleID, preferredProcessID: nil) ? .fallback : .unavailable
+    }
+
+    public func focusedWarpSessionUUID() async -> String? {
+        guard let warp, let before = apps.foregroundApplication(),
+              [Self.warpBundleID, "dev.warp.WarpOss"].contains(before.bundleIdentifier),
+              let uuid = await warp.focusedUUID(bundleID: before.bundleIdentifier, processID: before.processID, until: Date().addingTimeInterval(1)),
+              apps.foregroundApplication() == before else { return nil }
+        return uuid
     }
 
     public func captureSource() -> ReturnAnchor? {
@@ -137,7 +158,7 @@ public struct ForegroundSnapshot: Equatable, Sendable {
 
     public func focusContext(for anchor: ReturnAnchor?) -> FocusContext {
         let current = apps.foregroundApplication()
-        let isAgent = current.map { foreground in plugins.contains { plugin in plugin.workEnd != nil && plugin.bundleIdentifier == foreground.bundleIdentifier } } ?? false
+        let isAgent = current.map { foreground in plugins.contains { plugin in plugin.workEnd != nil && (plugin.bundleIdentifier == foreground.bundleIdentifier || (plugin.bundleIdentifier == Self.warpBundleID && foreground.bundleIdentifier == "dev.warp.WarpOss")) } } ?? false
         guard let anchor, let current, isAnchorValid(anchor) == true, let captured = anchors[anchor.id] else {
             return FocusContext(isAgent: isAgent)
         }

@@ -10,6 +10,7 @@ struct PluginSettingsView: View {
             ForEach(runtime.pluginEntries) { entry in
                 HStack {
                     Toggle(entry.plugin.name, isOn: Binding(get: { entry.enabled }, set: { runtime.setPlugin(entry.id, enabled: $0) }))
+                        .help(purpose(entry.plugin))
                     Spacer()
                     capabilityIcons(runtime.effectiveCapabilityEntry(entry).plugin)
                     if let health = runtime.pluginHealth[entry.id] {
@@ -54,6 +55,15 @@ struct PluginSettingsView: View {
         case .reloadRequired: return "arrow.clockwise.circle"
         case .unavailable: return "exclamationmark.triangle"
         }
+    }
+    private func purpose(_ plugin: IntegrationPlugin) -> String {
+        if plugin.bundleIdentifier == "com.tencent.xinWeChat" {
+            return runtime.localized("用于回城到仍存活的微信应用最近位置，属于应用级降级；不定位聊天、不监控消息。", "Returns to the last location in the live WeChat app (application fallback). No chat targeting or message monitoring.")
+        }
+        if plugin.returnAdapter == .vscode {
+            return runtime.localized("用于回城到原编辑器标签或终端；关闭或焦点不明确时不承诺准确返回。没有 Agent 监控或问答功能。", "Returns to the original editor tab or terminal. Closed or ambiguous targets cannot be captured exactly. No Agent monitoring or feedback.")
+        }
+        return plugin.name
     }
     private func healthLabel(_ status: PluginReadiness) -> String {
         switch status {

@@ -101,15 +101,30 @@ public final class IntegrationPluginStore {
     }
     private var registry = Registry(records: [])
     private let fm = FileManager.default
+    private var defaults = IntegrationPluginStore.builtIns
+    private var bundledPackageURLs: [String: URL] = [:]
     private var registryURL: URL { directory.appendingPathComponent("registry.json") }
     private var packagesURL: URL { directory.appendingPathComponent("packages", isDirectory: true) }
 
-    public init(directory: URL) throws {
+    public init(directory: URL, bundledPackages: [URL] = []) throws {
         self.directory = directory.standardizedFileURL
+        for url in bundledPackages {
+            let package = url.standardizedFileURL
+            let plugin = try loadPackage(package)
+            guard let index = defaults.firstIndex(where: { $0.id == plugin.id }),
+                  defaults[index].workEnd == plugin.workEnd,
+                  defaults[index].bundleIdentifier == plugin.bundleIdentifier,
+                  defaults[index].returnAdapter == plugin.returnAdapter,
+                  bundledPackageURLs[plugin.id] == nil else {
+                throw IntegrationPluginError.invalid("bundled package must replace a unique built-in identity")
+            }
+            defaults[index] = plugin
+            bundledPackageURLs[plugin.id] = package
+        }
         try fm.createDirectory(at: packagesURL, withIntermediateDirectories: true)
         if fm.fileExists(atPath: registryURL.path) { try reload() }
         else {
-            try commit(Registry(records: Self.builtIns.map { Record(plugin: $0, enabled: true, isBuiltIn: true) }))
+            try commit(Registry(records: defaults.map { Record(plugin: $0, enabled: true, isBuiltIn: true) }))
         }
     }
 
@@ -121,10 +136,12 @@ public final class IntegrationPluginStore {
         if var records = object["records"] as? [[String: Any]] {
             for index in records.indices where records[index]["isBuiltIn"] as? Bool == true {
                 guard let stored = records[index]["plugin"] as? [String: Any],
-                      stored["schemaVersion"] as? Int == 2,
-                      let current = Self.builtIns.first(where: { $0.id == stored["id"] as? String }) else { continue }
-                records[index]["plugin"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))
-                changed = true
+                      let current = defaults.first(where: { $0.id == stored["id"] as? String }) else { continue }
+                let currentObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))
+                if !NSDictionary(dictionary: stored).isEqual(currentObject) {
+                    records[index]["plugin"] = currentObject
+                    changed = true
+                }
             }
             object["records"] = records
         }
@@ -186,7 +203,7 @@ public final class IntegrationPluginStore {
     public func restoreBuiltIns() throws {
         try reload()
         var candidate = registry
-        for plugin in Self.builtIns where !candidate.records.contains(where: { $0.plugin.id == plugin.id }) {
+        for plugin in defaults where !candidate.records.contains(where: { $0.plugin.id == plugin.id }) {
             // Restore without overriding a user's replacement for the same adapter.
             let enabled = !candidate.records.contains {
                 $0.enabled && (plugin.workEnd != nil && $0.plugin.workEnd == plugin.workEnd ||
@@ -209,7 +226,8 @@ public final class IntegrationPluginStore {
     private func publish() {
         entries = registry.records.map {
             IntegrationPluginEntry(plugin: $0.plugin, enabled: $0.enabled,
-                packageURL: $0.packageName.map { packagesURL.appendingPathComponent($0, isDirectory: true) },
+                packageURL: $0.packageName.map { packagesURL.appendingPathComponent($0, isDirectory: true) }
+                    ?? ($0.isBuiltIn ? bundledPackageURLs[$0.plugin.id] : nil),
                 isBuiltIn: $0.isBuiltIn)
         }
     }
@@ -246,7 +264,7 @@ public final class IntegrationPluginStore {
                       !package.hasPrefix("."), !record.isBuiltIn else { throw IntegrationPluginError.invalid("package path") }
                 let actual = try loadPackage(packagesURL.appendingPathComponent(package))
                 guard actual == record.plugin else { throw IntegrationPluginError.invalid("manifest changed; reimport package") }
-            } else if !record.isBuiltIn || !Self.builtIns.contains(record.plugin) {
+            } else if !record.isBuiltIn || !defaults.contains(record.plugin) {
                 throw IntegrationPluginError.invalid("unpackaged plugin")
             }
         }
@@ -277,7 +295,9 @@ public final class IntegrationPluginStore {
             guard plugin.schemaVersion == 3, adapter.protocolVersion == 1, !adapter.capabilities.isEmpty,
                   !adapter.entrypoint.isEmpty, !adapter.entrypoint.hasPrefix("/"),
                   adapter.entrypoint.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." }),
-                  !adapter.capabilities.contains(.monitor) || plugin.workEnd != nil else {
+                  (!adapter.capabilities.contains(.monitor) || plugin.workEnd != nil),
+                  (adapter.capabilities.isDisjoint(with: [.feedback, .intervention, .sessionFocus]) ||
+                   (plugin.workEnd != nil && adapter.capabilities.contains(.monitor))) else {
                 throw IntegrationPluginError.invalid("adapter protocol, entrypoint or monitor identity")
             }
         }

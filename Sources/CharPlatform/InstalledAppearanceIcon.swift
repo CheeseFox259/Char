@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Security
 
 /// Updates a writable ad hoc installation through a verified staging copy.
 /// No FinderInfo/resource-fork icon is written inside the signed bundle.
@@ -7,6 +8,7 @@ public enum InstalledAppearanceIcon {
     public static func synchronize(app: URL, png: Data?, archiveDirectory: URL) throws {
         let fm = FileManager.default
         guard app.pathExtension == "app", fm.isWritableFile(atPath: app.deletingLastPathComponent().path) else { throw PetSkinError.invalid("installation is not writable") }
+        removeExitedRunningBundles(for: app)
         let plistURL = app.appendingPathComponent("Contents/Info.plist")
         guard let current = try PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as? [String:Any],
               let version = current["CFBundleShortVersionString"] as? String, current["CFBundleIdentifier"] as? String == "com.cheesefox.char" else { throw PetSkinError.invalid("not a Char installation") }
@@ -28,7 +30,8 @@ public enum InstalledAppearanceIcon {
         }
         let transaction = app.deletingLastPathComponent().appendingPathComponent(".char-icon-\(UUID().uuidString)")
         try fm.createDirectory(at: transaction, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: transaction) }
+        var retainsRunningBundle = false
+        defer { if !retainsRunningBundle { try? fm.removeItem(at: transaction) } }
         _ = try command("/usr/bin/ditto", ["-x","-k",archive.path,transaction.path])
         let staged = transaction.appendingPathComponent("Char.app")
         _ = try command("/usr/bin/codesign", ["--verify","--deep","--strict",staged.path])
@@ -60,12 +63,50 @@ public enum InstalledAppearanceIcon {
         try PropertyListSerialization.data(fromPropertyList: plist,format: .xml,options: 0).write(to: staged.appendingPathComponent("Contents/Info.plist"),options: .atomic)
         _ = try command("/usr/bin/codesign", ["--force","--sign","-",staged.path])
         _ = try command("/usr/bin/codesign", ["--verify","--deep","--strict",staged.path])
-        let rollback = transaction.appendingPathComponent("rollback")
+        // Open/save panels and accessibility validate the running code via its
+        // original executable on disk. Deleting that bundle after a live swap
+        // makes the process unidentifiable, even though the new app signs fine.
+        let preserveRunningBundle = try runningBundleURL() == app.standardizedFileURL
+        let previous = transaction.appendingPathComponent("previous")
+        try fm.createDirectory(at: previous, withIntermediateDirectories: false)
+        let rollback = previous.appendingPathComponent("Char.app")
+        if preserveRunningBundle {
+            let owner = RunningBundleOwner(processID: ProcessInfo.processInfo.processIdentifier, installationPath: app.standardizedFileURL.path)
+            try JSONEncoder().encode(owner).write(to: transaction.appendingPathComponent("owner.json"), options: .atomic)
+        }
         try fm.moveItem(at: app,to: rollback)
         do { try fm.moveItem(at: staged,to: app) }
         catch { try fm.moveItem(at: rollback,to: app); throw error }
+        retainsRunningBundle = preserveRunningBundle
+        if preserveRunningBundle { try? fm.removeItem(at: transaction.appendingPathComponent("Appearance.iconset")) }
         // A changed resource name also invalidates LaunchServices' cached icon identity.
         _ = try? command("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f",app.path])
+    }
+    private struct RunningBundleOwner: Codable {
+        let processID: Int32
+        let installationPath: String
+    }
+    private static func runningBundleURL() throws -> URL {
+        var code: SecCode?, disk: SecStaticCode?, path: CFURL?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &disk) == errSecSuccess, let disk,
+              SecCodeCopyPath(disk, [], &path) == errSecSuccess, let path else {
+            throw PetSkinError.invalid("cannot locate running signed code for icon synchronization")
+        }
+        return (path as URL).standardizedFileURL
+    }
+    private static func removeExitedRunningBundles(for app: URL) {
+        let fm = FileManager.default
+        let parent = app.deletingLastPathComponent()
+        for directory in (try? fm.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? [] {
+            guard directory.lastPathComponent.hasPrefix(".char-icon-"),
+                  (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                  let data = try? Data(contentsOf: directory.appendingPathComponent("owner.json")),
+                  let owner = try? JSONDecoder().decode(RunningBundleOwner.self, from: data),
+                  owner.installationPath == app.standardizedFileURL.path, owner.processID > 0 else { continue }
+            // PID reuse or an inaccessible process conservatively retains it.
+            if kill(owner.processID, 0) == -1 && errno == ESRCH { try? fm.removeItem(at: directory) }
+        }
     }
     /// LC_UUID survives resource changes and ad hoc re-signing. Include every
     /// architecture so refreshing a universal build cannot restore older code.

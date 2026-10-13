@@ -2,6 +2,9 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
+python3 integrations/codex-desktop-feedback/build-packages.py
+swift run char-package-check integration integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration
+python3 -m unittest discover -s integrations/codex-desktop-feedback/tests
 swift run char-plugin-checks
 swift run char-core-checks
 swift run char-observation-checks

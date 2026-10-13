@@ -60,6 +60,7 @@ import ServiceManagement
 }
 
 @MainActor final class MockLogin: LoginService {
+    var canManage = true
     var state: LoginItemState = .disabled
     var changes = 0
     var failure: LoginItemError?
@@ -68,13 +69,50 @@ import ServiceManagement
 }
 
 @main struct PlatformChecks {
+    @MainActor static func loginInstallPathChecks() {
+        assert(MainAppLoginService.state(for: .notFound) == .disabled, "a packaged unregistered main app must be allowed to register")
+        let systemApplications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let userApplications = URL(fileURLWithPath: "/Users/test/Applications", isDirectory: true)
+        assert(MainAppLoginService.isSupportedInstall(bundleIdentifier: "com.cheesefox.char", bundleURL: systemApplications.appendingPathComponent("Char.app"), applicationsDirectories: [systemApplications, userApplications]), "the system Applications install should manage login")
+        assert(MainAppLoginService.isSupportedInstall(bundleIdentifier: "com.cheesefox.char", bundleURL: userApplications.appendingPathComponent("Char.app"), applicationsDirectories: [systemApplications, userApplications]), "the user's Applications install should manage login")
+        assert(!MainAppLoginService.isSupportedInstall(bundleIdentifier: "com.cheesefox.char", bundleURL: URL(fileURLWithPath: "/Users/test/Code/char/build/Char.app"), applicationsDirectories: [systemApplications, userApplications]), "build previews must not manage login")
+        assert(!MainAppLoginService.isSupportedInstall(bundleIdentifier: "com.cheesefox.char", bundleURL: systemApplications.appendingPathComponent("Char-preview.app"), applicationsDirectories: [systemApplications, userApplications]), "renamed preview bundles must not manage login")
+        assert(!MainAppLoginService.isSupportedInstall(bundleIdentifier: "com.example.other", bundleURL: systemApplications.appendingPathComponent("Char.app"), applicationsDirectories: [systemApplications, userApplications]), "other bundles must not manage Char login")
+        let previewLogin = MockLogin()
+        previewLogin.canManage = false
+        do { _ = try LoginItemController(service: previewLogin).setEnabled(true); assertionFailure("preview installed outside Applications registered for login") }
+        catch let failure as LoginItemError { assert(failure == .unavailable(.unsupportedInstallLocation)) }
+        catch { assertionFailure("unexpected unsupported install error") }
+        assert(previewLogin.changes == 0, "unsupported install location must not mutate login registration")
+    }
+
     @MainActor static func main() async {
+        if ProcessInfo.processInfo.environment["CHAR_ICON_LIVE_CHILD"] == "1" {
+            do { try installedIconLiveChild() }
+            catch { print("Live installed icon failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
+        if ProcessInfo.processInfo.environment["CHAR_ICON_LIVE_CHECK"] == "1" {
+            do { try installedIconLiveChecks() }
+            catch { print("Live installed icon failed: \(error.localizedDescription)"); exit(1) }
+            return
+        }
+        if let uuid = ProcessInfo.processInfo.environment["CHAR_NATIVE_WARP_UUID"] {
+            do { try await nativeWarpSessionCheck(uuid: uuid) }
+            catch { print("Native Warp contract failed: \(error)"); exit(1) }
+            return
+        }
         if ProcessInfo.processInfo.environment["CHAR_NATIVE_HOTKEY_CHECK"] == "1" {
             do { try nativeHomeDispatchCheck() }
             catch { print("Native Carbon contract failed: \(error)"); exit(1) }
             return
         }
-        assert(MainAppLoginService.state(for: .notFound) == .disabled, "a packaged unregistered main app must be allowed to register")
+        if ProcessInfo.processInfo.environment["CHAR_LOGIN_ITEM_CHECK"] == "1" {
+            loginInstallPathChecks()
+            print("CharPlatform login-install checks passed")
+            return
+        }
+        loginInstallPathChecks()
         let left = DisplayGeometry(id: 1, bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
         let right = DisplayGeometry(id: 2, bounds: CGRect(x: 150, y: 0, width: 100, height: 100))
         let front = WindowGeometry(processID: 40, number: 5, layer: 0, bounds: CGRect(x: 160, y: 10, width: 80, height: 80))
@@ -175,6 +213,12 @@ import ServiceManagement
         assert(try! controller.setEnabled(true) == .requiresApproval)
         assert(login.changes == 1)
         assert(try! controller.setEnabled(false) == .disabled)
+        login.canManage = false
+        do { _ = try controller.setEnabled(true); assertionFailure("unsupported install location registered") }
+        catch let failure as LoginItemError { assert(failure == .unavailable(.unsupportedInstallLocation)) }
+        catch { assertionFailure("unexpected unsupported install error") }
+        assert(login.changes == 2, "unsupported install location must not mutate login registration")
+        login.canManage = true
         login.state = .unavailable(.notPackaged)
         do { _ = try controller.setEnabled(true); assertionFailure("unavailable login registered") }
         catch let failure as LoginItemError {
@@ -196,10 +240,12 @@ import ServiceManagement
         try! await pluginPlatformChecks()
         try! petSkinChecks()
         try! petSkinV2Checks()
+        try! installedIconLiveChecks()
         performanceChecks()
         try! imageCacheChecks()
         try! homeShortcutChecks()
         try! await workEndDestinationChecks()
-        print("CharPlatform: 9 contract groups passed without controlling user apps")
+        try! await warpSessionChecks()
+        print("CharPlatform: 10 contract groups passed without controlling user apps")
     }
 }

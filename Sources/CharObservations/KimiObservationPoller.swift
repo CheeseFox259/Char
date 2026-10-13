@@ -100,9 +100,11 @@ public final class KimiObservationPoller {
     }
 
     private func makeEvent(_ record: KimiHookRecord, state: SessionState, timestamp: Date? = nil, sourcePath: String? = nil) -> ObservationEvent {
-        ObservationEvent(key: SessionKey(workEnd: record.workEnd, nativeID: record.sessionID),
-                         target: SessionTarget(bundleIdentifier: record.workEnd == .kimiDesktop ? "com.kimi.code.desktop" : "dev.warp.Warp-Stable", sourcePath: sourcePath),
-                         timestamp: timestamp ?? record.timestamp, state: state)
+        var target = record.workEnd == .kimiCLI ? record.target ?? bindings[record.sessionID]?.target : nil
+        if target == nil { target = SessionTarget(bundleIdentifier: record.workEnd == .kimiDesktop ? "com.kimi.code.desktop" : "dev.warp.Warp-Stable") }
+        target?.sourcePath = sourcePath
+        return ObservationEvent(key: SessionKey(workEnd: record.workEnd, nativeID: record.sessionID),
+                         target: target!, timestamp: timestamp ?? record.timestamp, state: state)
     }
 
     private func consumeBindings(_ records: [KimiHookRecord]) {

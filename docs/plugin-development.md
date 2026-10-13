@@ -9,6 +9,7 @@
 | 从哪里开始、CLI/Desktop 如何建包 | 本文第1–3节；无需读历史架构文档 |
 | 字段、运行时、配置类型、更新规则 | [集成格式](integration-plugin-format.md) |
 | 请求参数、事件、超时、起点 token | 本文第4节及[完整协议](capability-adapter-protocol.md) |
+| 气泡展开、问卷、短回复与权限如何接入 | [就地反馈指南](plugin-inline-feedback.md)；[现有插件缺口](plugin-feedback-gaps.md) |
 | 图标身份与资源取得 | [图标获取](plugin-icon-sourcing.md) |
 | 怎样控制常驻开销、CPU/内存/延迟预算 | [性能要求](plugin-performance.md) |
 | 怎样证明实现可交付 | [基本验收](plugin-basic-acceptance.md)的适用能力分支 |
@@ -114,6 +115,8 @@ CLI/Desktop 分开包、唯一 id/workEnd、各自 clientInterface；共用源�
 客户端原生集成可能随版本迁移：例如用户 Hook 被弃用并改为客户端插件。以目标版本的帮助/发现机制查证，记录“写文件→发现→启用→加载→事件”各层，不照搬另一版本的路径或旧 Hook 模板。无法隔离发现/加载时留给用户实际验收。
 
 ## 4. 直接可用的协议参考
+
+实验反馈与自动已查看使用可选 `interaction-v1` 扩展，完整字段、能力协商和接收条件见[适配器协议](capability-adapter-protocol.md#可选交互扩展-interaction-v1)。按实际原生类别声明 `feedbackKinds`；不能核验已有请求或接收结果时仅保留原生跳转。不要把开发反馈 fixture 当作客户端接入证明。
 
 包入口的当前工作目录是安装后的包根。环境提供 `CHAR_PLUGIN_ID`、`CHAR_PLUGIN_VERSION`、`CHAR_PLUGIN_DIRECTORY`、`CHAR_WORK_END`、`CHAR_PLUGIN_CONFIG`（字符串字典 JSON）、`CHAR_SUPPORT_DIRECTORY`、`CHAR_HOOK_BINARY`、`CHAR_HOOK_EVENTS`、`CHAR_NATIVE_ROOT`、HOME/PATH。不要假定终端里的额外环境一定会由 App 或客户端 Hook 转发；需要的可变配置由清单 configuration 提供并检查。
 

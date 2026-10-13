@@ -7,7 +7,7 @@ import pathlib
 import shlex
 import tempfile
 
-EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Elicitation", "ElicitationResult", "Notification", "Stop", "StopFailure", "SessionEnd")
+EVENTS = ("SessionStart", "UserPromptSubmit", "UserPromptExpansion", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Elicitation", "ElicitationResult", "Notification", "Stop", "StopFailure", "SessionEnd")
 
 
 def main():

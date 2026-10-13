@@ -24,7 +24,7 @@
 | `protocolVersion` | 必填整数 `1` |
 | `runtime` | `node`、`python3`、`executable`；Node/Python 必须可从宿主 PATH 找到 |
 | `entrypoint` | 必填包内相对入口文件 |
-| `capabilities` | 非空且只包含 `monitor`、`visit`、`origin`、`lifecycle` |
+| `capabilities` | 非空；基础能力为 `monitor`、`visit`、`origin`、`lifecycle`；可选交互能力为 `feedback`、`intervention`、`sessionFocus`，要求同包声明 `monitor` 与工作端，并握手协商 `interaction-v1` |
 | `configuration` | 可选字符串字典，用于客户端配置根/运行方式等；不是凭证库 |
 
 至少有一种能力。一个工作端只能有一个启用插件；一个 bundle ID 只能有一个启用的准确起点提供者，包括声明内置精准导航的配置包。多个 CLI 监控可以共享同一个终端。普通应用级回城无需插件，也不占有该应用。

@@ -32,9 +32,9 @@ actor ObservationWorker {
     }
     func configure(_ next: ObservationGeneration) {
         guard next.isNewer(than: configuration) else { return }
-        let restarted = next.enabled.filter { next.generations[$0, default: 0] != configuration.generations[$0, default: 0] }
+        let restarted = next.localEnabled.filter { next.generations[$0, default: 0] != configuration.generations[$0, default: 0] }
         // An off/on Task may overtake the off Task. Apply a new EOF baseline anyway.
-        var enabled = next.enabled.subtracting(restarted)
+        var enabled = next.localEnabled.subtracting(restarted)
         poller.setEnabledWorkEnds(enabled, at: next.changedAt)
         for end in restarted.sorted() {
             enabled.insert(end)
@@ -61,6 +61,7 @@ actor ObservationWorker {
     let router: AttentionRouter
     let platform: MacOSPlatform?
     private let login: LoginItemController?
+    var canManageLoginAtLogin: Bool { login?.canManage == true }
     let worker: ObservationWorker?
     let pluginStore: IntegrationPluginStore?
     let skinStore: PetSkinStore?
@@ -72,6 +73,7 @@ actor ObservationWorker {
     var nativeRuntimeURL: URL?
     var capabilityOrigins: [String: CapabilityOrigin] = [:]
     var capabilityRevision = 0
+    var nextCapabilityRetry = Date.distantPast
     @Published var pluginHealth: [String: PluginHealth] = [:]
     @Published var pluginEntries: [IntegrationPluginEntry] = []
     @Published var skins: [PetSkinManifest] = []
@@ -135,6 +137,9 @@ actor ObservationWorker {
     private var badgeFadeTimer: Timer?
     private var badgeFadeGeneration = 0
     var panel: CompanionPanel!
+    var interactionPanel: CompanionInteractionPanel?
+    var interactionSource: ReturnAnchor?
+    var interactionIsFeedback = false
     var settingsWindow: NSWindow?
     private var currentDisplay: String?
     private var feedbackGeneration = 0
@@ -142,7 +147,7 @@ actor ObservationWorker {
     private var demoSoundCount = 0
 
     override init() {
-        smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke")
+        smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke") || CommandLine.arguments.contains("--interaction-smoke")
         demo = smoke || CommandLine.arguments.contains("--demo")
         let preview = Bundle.main.object(forInfoDictionaryKey: "CharAppearancePreview") as? Bool == true
         let directory = demo ? FileManager.default.temporaryDirectory.appendingPathComponent("Char-fixture-\(UUID().uuidString)")
@@ -150,7 +155,10 @@ actor ObservationWorker {
             : CharSettingsStore.defaultFileURL.deletingLastPathComponent()
         store = CharSettingsStore(fileURL: directory.appendingPathComponent("settings.json"))
         companionPreferencesURL = directory.appendingPathComponent("companion.json")
-        pluginStore = try? IntegrationPluginStore(directory: directory.appendingPathComponent("integrations"))
+        pluginStore = try? IntegrationPluginStore(directory: directory.appendingPathComponent("integrations"),
+            bundledPackages: (Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : nil).map {
+                [$0.appendingPathComponent("Integrations/codex-desktop-feedback.charintegration")]
+            } ?? [])
         let uiImages = DecodedImageCache(budget:2*1024*1024)
         interfaceImages = uiImages
         skinStore = try? PetSkinStore(directory: directory.appendingPathComponent("skins"),interfaceImages:uiImages)
@@ -203,7 +211,7 @@ actor ObservationWorker {
         }
         else {
             refreshStatus()
-            if settings.launchAtLogin {
+            if settings.launchAtLogin && canManageLoginAtLogin {
                 do {
                     _ = try login?.setEnabled(true)
                     loginFailure = nil
@@ -213,7 +221,7 @@ actor ObservationWorker {
                 refreshStatus()
             }
         }
-        observationGeneration.configure(enabled: enabledWorkEnds, at: Date())
+        observationGeneration.configure(enabled: enabledWorkEnds, externallyMonitored: externallyMonitoredWorkEnds, at: Date())
         let initialConfiguration = observationGeneration
         Task {
             await worker?.configure(initialConfiguration)
@@ -256,36 +264,108 @@ actor ObservationWorker {
         polling = true
         defer { polling = false }
         let batch = await worker?.poll()
+        let drainedPluginEvents = capabilityHost?.drainEvents() ?? []
+        refreshCapabilityHealth()
+        if Date() >= nextCapabilityRetry, pluginEntries.contains(where: {
+            $0.enabled && $0.plugin.adapter?.capabilities.contains(.monitor) == true &&
+            $0.plugin.workEnd.map { !externallyMonitoredWorkEnds.contains($0) } == true
+        }) { configureCapabilityHost() }
         let events = batch.map { batch in batch.events.filter { observationGeneration.accepts($0.key.workEnd, from: batch.configuration) } } ?? []
-        let pluginEvents = capabilityHost?.drainEvents().filter { enabledWorkEnds.contains($0.key.workEnd) && $0.timestamp >= (observationGeneration.activatedAt[$0.key.workEnd] ?? .distantPast) } ?? []
+        let pluginEvents = drainedPluginEvents.filter { enabledWorkEnds.contains($0.key.workEnd) && $0.timestamp >= (observationGeneration.activatedAt[$0.key.workEnd] ?? .distantPast) }
         router.ingest((events + pluginEvents).sorted { $0.timestamp < $1.timestamp }) // A complete sleep/wake batch precedes any focus or time advancement.
+        if let host = capabilityHost {
+            router.invalidateFeedbackInstances(host.interactionInstances)
+            for request in host.drainFeedbackRequests() where enabledWorkEnds.contains(request.occurrence.key.workEnd) { router.receiveFeedback(request) }
+        }
         refreshCapabilityHealth()
         if batch?.hasPendingData == true {
             // Preserve complete wake-batch semantics without holding the UI executor.
             Task { @MainActor [weak self] in await Task.yield(); await self?.tick() }
             return
         }
+        if let window = router.snapshot.inlineWindow, !window.submitting {
+            let request = window.request
+            let valid = try? await capabilityHost?.validateFeedback(request)
+            if valid != true, router.snapshot.inlineWindow?.request == request,
+               router.snapshot.inlineWindow?.submitting != true { router.failFeedback(request, recovered: valid == false) }
+        }
         if let platform {
-            var focus = platform.focusContext(for: router.snapshot.hold?.anchor)
+            var sourceActive = false
             if let anchor = router.snapshot.hold?.anchor {
                 let state = await originState(anchor)
                 if state.valid == false { router.invalidateAnchor(id: anchor.id) }
-                if state.active { focus.sourceAnchorID = anchor.id }
+                sourceActive = state.active
             }
-            router.updateFocus(focus, at: Date())
+            var focus = platform.focusContext(for: router.snapshot.hold?.anchor)
+            if sourceActive { focus.sourceAnchorID = router.snapshot.hold?.anchor.id }
+            // No other await may age this keyboard-focus proof before the router consumes it.
+            focus.exactSession = await exactCapabilityFocus()
+            let verifiedAt = Date()
+            router.updateFocus(focus, at: verifiedAt)
         } else { router.advance(to: Date()) }
         publish()
     }
 
     func visit(_ workEnd: WorkEnd) {
-        guard !busy, let item = router.nextVisit(for: workEnd) else { return }
+        guard !busy else { return }
+        if let selected = router.defaultVisit(for: workEnd) {
+            closeInteraction()
+            if let request = router.openFeedback(for: selected.key) { openInlineFeedback(request, selected: selected) }
+            else { performVisit(selected) }
+            return
+        }
+        let candidates = router.visitCandidates(for: workEnd)
+        guard candidates.count > 1 else { return }
         busy = true
         Task {
-            let capture = effectiveOriginPolicy != .disabled && (router.snapshot.hold == nil || effectiveOriginPolicy == .latest)
-            let source = capture ? (demo ? fixtureAnchor() : await captureOrigin()) : nil
-            let outcome = await visitCapability(workEnd, target: item.target)
-            if outcome != .unavailable { panel.surface.dismissFeedback(for: workEnd) }
-            router.completeVisit(key: item.key, outcome: outcome, sourceAnchor: source, at: Date())
+            closeInteraction()
+            interactionSource = await captureVisitSource()
+            let choices = router.visitCandidates(for: workEnd)
+            guard choices.count > 1, router.nextVisit(for: workEnd) == nil else {
+                discardInteractionSource(); busy = false; visit(workEnd); return
+            }
+            let names = Dictionary(grouping: choices, by: \.name)
+            let content = SessionChoicesView(choices: choices, label: { choice in
+                let peers = names[choice.name, default: []]
+                guard peers.count > 1 else { return choice.name }
+                var length = 8
+                let maximum = peers.map { $0.key.nativeID.count }.max() ?? length
+                while length < maximum && peers.contains(where: { $0.key != choice.key && $0.key.nativeID.prefix(length) == choice.key.nativeID.prefix(length) }) { length += 1 }
+                let id = String(choice.key.nativeID.prefix(length))
+                return choice.target.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? choice.name + " · " + id : id
+            }, state: { choice in
+                choice.state == .running ? self.localized("运行中", "Running") : self.localized("等待确认", "Confirming")
+            }, select: { [weak self] choice in self?.performVisit(choice, usingPanelSource: true) }, layoutChanged: { [weak self] in
+                DispatchQueue.main.async { [weak self] in self?.interactionPanel?.fitContent() }
+            })
+            showInteraction(content: content, workEnd: workEnd, width: 340, height: 320)
+            busy = false
+        }
+    }
+
+    func captureVisitSource() async -> ReturnAnchor? {
+        guard effectiveOriginPolicy != .disabled, router.snapshot.hold == nil || effectiveOriginPolicy == .latest else { return nil }
+        return demo ? fixtureAnchor() : await captureOrigin()
+    }
+
+    func performVisit(_ selected: SessionVisit, usingPanelSource: Bool = false) {
+        guard !busy else { return }
+        guard router.visitRequest(for: selected.key) != nil || (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
+            closeInteraction(); return
+        }
+        let panelSource = usingPanelSource ? interactionSource : nil
+        if usingPanelSource { interactionSource = nil }
+        closeInteraction()
+        busy = true
+        Task {
+            let source = usingPanelSource ? panelSource : await captureVisitSource()
+            guard router.visitRequest(for: selected.key) != nil ||
+                  (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
+                if let source { releaseOrigin(source) }; busy = false; publish(); return
+            }
+            let outcome = await visitCapability(selected.key.workEnd, nativeID: selected.key.nativeID, target: selected.target)
+            if outcome != .unavailable { panel.surface.dismissFeedback(for: selected.key.workEnd) }
+            router.completeVisit(selected, outcome: outcome, sourceAnchor: source, at: Date())
             if let source, router.snapshot.hold?.anchor.id != source.id { releaseOrigin(source) }
             busy = false
             publish()
@@ -431,6 +511,7 @@ actor ObservationWorker {
     }
     func publish(forceRefresh: Bool = false) {
         let next = router.snapshot
+        if interactionIsFeedback, next.inlineWindow == nil { closeInteraction() }
         let changed = snapshot != next
         if let old = retainedAnchor, old.id != next.hold?.anchor.id { releaseOrigin(old) }
         if let anchor = next.hold?.anchor {
@@ -619,6 +700,10 @@ actor ObservationWorker {
             do { try await runCapabilitySmoke() } catch { fail("capability integration: \(error)") }
             NSApp.terminate(nil)
             return
+        }
+        if CommandLine.arguments.contains("--interaction-smoke") {
+            do { try await runInteractionSmoke() } catch { fail("interaction: \(error)") }
+            NSApp.terminate(nil); return
         }
         if CommandLine.arguments.contains("--feibi-check") {
             do { try await runFeibiCheck() } catch { fail("Phoebe: \(error)") }

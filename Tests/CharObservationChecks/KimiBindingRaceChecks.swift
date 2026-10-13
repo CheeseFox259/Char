@@ -54,12 +54,16 @@ func testKimiWireWaitsForLateClientBinding() throws {
             // A stale old-client wait must not return when the same session is attached again.
             try append(wireLine(at: nativeTime.addingTimeInterval(2)), to: wire)
             let restarted = NewAgentHooks.kimi(Data(#"{"session_id":"late-client","hook_event_name":"SessionStart","client_type":"kimi_code_cli"}"#.utf8),
-                timestamp: nativeTime.addingTimeInterval(5))!
+                timestamp: nativeTime.addingTimeInterval(5), environment: ["TERM_PROGRAM": "WarpTerminal",
+                    "WARP_TERMINAL_SESSION_UUID": "c7598b11de4d4560877a5e3881619aaa",
+                    "WARP_FOCUS_URL": "warposs://session/c7598b11de4d4560877a5e3881619aaa"])!
             try append(String(decoding: JSONEncoder().encode(restarted), as: UTF8.self) + "\n", to: hooks)
             try append(wireLine(at: nativeTime.addingTimeInterval(4)), to: wire)
             let restartedEvents = poller.poll()
             try check(restartedEvents.count == 1 && restartedEvents.first?.timestamp == nativeTime.addingTimeInterval(4),
                 "rebound session replayed closed-client history or lost fresh pre-receipt stop")
+            try check(restartedEvents.first?.target.terminalSessionUUID == "c7598b11de4d4560877a5e3881619aaa" &&
+                restartedEvents.first?.target.bundleIdentifier == "dev.warp.WarpOss", "Kimi wire lost its native CLI terminal binding")
             router.ingest(restartedEvents)
             router.advance(to: nativeTime.addingTimeInterval(6))
             try check(router.snapshot.bubbles.first(where: { $0.workEnd == .kimiCLI })?.count == 1,

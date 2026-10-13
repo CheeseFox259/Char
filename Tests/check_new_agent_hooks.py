@@ -38,6 +38,20 @@ with tempfile.TemporaryDirectory(prefix="char new agent's contracts ") as direct
     assert records["workEnd"] == "kimiDesktop" and records["schema"] == "char.kimi-hook.v1"
     assert not any(x in stream.read_text() for x in ["must not persist", "private input", "/private/path"])
 
+    terminal = root / "terminal.jsonl"
+    terminal_env = dict(os.environ, CHAR_HOOK_EVENTS=str(terminal), TERM_PROGRAM="WarpTerminal",
+        WARP_TERMINAL_SESSION_UUID="c7598b11de4d4560877a5e3881619aaa",
+        WARP_FOCUS_URL="warposs://session/c7598b11de4d4560877a5e3881619aaa")
+    terminal_env.pop("TMUX", None)
+    terminal_env.pop("TMUX_PANE", None)
+    for client in ("kimi_code_cli", "kimi_code_desktop"):
+        subprocess.run([str(binary), "--kimi"], input=json.dumps({"hook_event_name": "SessionStart",
+            "session_id": client, "client_type": client}), text=True, env=terminal_env, check=True)
+    cli, desktop = [json.loads(line) for line in terminal.read_text().splitlines()]
+    assert cli["target"]["bundleIdentifier"] == "dev.warp.WarpOss"
+    assert cli["target"]["terminalSessionUUID"] == "c7598b11de4d4560877a5e3881619aaa"
+    assert "target" not in desktop, "Desktop hook inherited a CLI terminal identity"
+
     def invoke(index):
         env = dict(os.environ, CHAR_HOOK_EVENTS=str(stream))
         subprocess.run([str(binary), "--deepseek"], input=json.dumps({"client_type": "deepseek_desktop",

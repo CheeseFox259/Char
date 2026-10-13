@@ -3,7 +3,7 @@ import QuartzCore
 import CharCore
 import CharPlatform
 
-@MainActor private enum BubbleDrawing {
+@MainActor enum BubbleDrawing {
     static func raster(size: NSSize, draw: () -> Void) -> NSImage {
         let scale: CGFloat = CommandLine.arguments.contains("--documentation-export") ? 4 : 2
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale),
@@ -901,6 +901,11 @@ import CharPlatform
         }
     }
     func detachArtwork() { graphicLayer.removeFromSuperlayer() }
+    func setInteractionExpanded(_ expanded: Bool) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        ageLayer.isHidden = expanded
+        CATransaction.commit()
+    }
     func attachArtwork(to host: CALayer) {
         externalArtwork = true
         graphicLayer.removeFromSuperlayer(); host.addSublayer(graphicLayer)

@@ -27,6 +27,31 @@ func inTemporaryDirectory(_ action: (URL) throws -> Void) throws {
 }
 
 func testStartupAndAppends() throws {
+    let warpEvent = ObservationClassifier.withTerminalIdentity(
+        ObservationClassifier.claudeHook(Data(#"{"session_id":"warp-native","transcript_path":"/tmp/native.jsonl","hook_event_name":"Stop"}"#.utf8)),
+        environment: ["TERM_PROGRAM": "WarpTerminal", "WARP_FOCUS_URL": "warposs://session/c7598b11de4d4560877a5e3881619aaa", "WARP_TERMINAL_SESSION_UUID": "c7598b11de4d4560877a5e3881619aaa"])
+    try check(warpEvent?.target.bundleIdentifier == "dev.warp.WarpOss" && warpEvent?.target.terminalSessionUUID == "c7598b11de4d4560877a5e3881619aaa", "native terminal identity was not attached to the Agent hook")
+    var paneEvent = warpEvent!
+    paneEvent.target.tmuxPaneID = "%7"
+    let inherited = ObservationClassifier.withTerminalIdentity(paneEvent,
+        environment: ["TERM_PROGRAM": "WarpTerminal", "WARP_FOCUS_URL": "warposs://session/c7598b11de4d4560877a5e3881619aaa",
+                      "WARP_TERMINAL_SESSION_UUID": "c7598b11de4d4560877a5e3881619aaa"])
+    try check(inherited?.target.tmuxPaneID == "%7" && inherited?.target.terminalSessionUUID == nil,
+        "existing tmux pane metadata was lost or mistaken for a direct Warp terminal")
+    let prompt = Data(#"{"session_id":"user-input","transcript_path":"/tmp/char-native-root.jsonl","hook_event_name":"UserPromptSubmit","cwd":"/tmp/project"}"#.utf8)
+    let userInput = ObservationClassifier.claudeHook(prompt)
+    try check(userInput?.intervention == nil && userInput?.target.projectPath == "/tmp/project", "ambiguous prompt hook was treated as human intervention")
+    let expansion = ObservationClassifier.claudeHook(Data(#"{"session_id":"user-input","transcript_path":"/tmp/char-native-root.jsonl","hook_event_name":"UserPromptExpansion","expansion_type":"slash_command","session_title":"Native title"}"#.utf8))
+    try check(expansion?.intervention == .userInput && expansion?.target.sessionName == "Native title", "native user command expansion lost intervention or native title")
+    let uncertainTypes: [String?] = [nil, "unknown", "mcp_prompt"]
+    for value in uncertainTypes {
+        var record: [String: String] = ["session_id": "user-input", "transcript_path": "/tmp/char-native-root.jsonl", "hook_event_name": "UserPromptExpansion"]
+        record["expansion_type"] = value
+        let uncertain = ObservationClassifier.claudeHook(try JSONSerialization.data(withJSONObject: record))
+        try check(uncertain?.intervention == nil, "unverified command expansion was treated as human intervention")
+    }
+    let automatic = ObservationClassifier.claudeHook(Data(#"{"session_id":"user-input","transcript_path":"/tmp/char-native-root.jsonl","hook_event_name":"PostToolUse"}"#.utf8))
+    try check(automatic?.intervention == nil, "automatic tool continuation was treated as user intervention")
     try inTemporaryDirectory { root in
         let claude = root.appendingPathComponent("claude")
         let codex = root.appendingPathComponent("codex")
@@ -56,7 +81,7 @@ func testCodexIdentityAndBatch() throws {
         let codex = root.appendingPathComponent("codex")
         try FileManager.default.createDirectory(at: codex, withIntermediateDirectories: true)
         let journal = codex.appendingPathComponent("rollout.jsonl")
-        try append(#"{"type":"session_meta","payload":{"id":"desktop-1","originator":"Codex Desktop","source":"vscode","thread_source":"user"}}"# + "\n", to: journal)
+        try append(#"{"type":"session_meta","payload":{"id":"desktop-1","originator":"Codex Desktop","source":"vscode","thread_source":"user","cwd":"/disposable/native-project"}}"# + "\n", to: journal)
         let poller = LocalObservationPoller(claudeProjectsRoot: claude, codexSessionsRoot: codex)
         poller.start()
         try append(#"{"type":"event_msg","timestamp":"2026-10-03T12:00:02.000Z","payload":{"type":"task_complete"}}"# + "\n", to: journal)
@@ -65,6 +90,7 @@ func testCodexIdentityAndBatch() throws {
         try check(batch.count == 2, "sleep batch lost events")
         try check(batch[0].state == .stopped(.turnEnded) && batch[1].state == .running, "batch order/final state incorrect")
         try check(batch.allSatisfy { $0.key.workEnd == .codexDesktop && $0.key.nativeID == "desktop-1" }, "work-end identity incorrect")
+        try check(batch.allSatisfy { $0.target.projectPath == "/disposable/native-project" }, "native project metadata was lost between session header and running/stop events")
         let newJournal = codex.appendingPathComponent("new-rollout.jsonl")
         try append(#"{"type":"session_meta","payload":{"id":"cli-2","originator":"codex_cli","source":"cli","thread_source":"user"}}"# + "\n", to: newJournal)
         try append(#"{"type":"event_msg","timestamp":"2026-10-03T12:00:04.000Z","payload":{"type":"turn_complete"}}"# + "\n", to: newJournal)
@@ -150,6 +176,8 @@ func testCodexHooksPreserveWorkEnd() throws {
             try check(event?.key.workEnd == expected && event?.state == .stopped(.approval), "Codex hook lost work-end identity")
             let resumed = input.replacingOccurrences(of: "PermissionRequest", with: "PostToolUse")
             try check(ObservationClassifier.codexHook(Data(resumed.utf8))?.state == .running, "Codex approval did not resume")
+            let submit = input.replacingOccurrences(of: "PermissionRequest", with: "UserPromptSubmit")
+            try check(ObservationClassifier.codexHook(Data(submit.utf8))?.intervention == nil, "unverified Codex prompt origin was treated as human intervention")
         }
         let missing = Data(#"{"session_id":"unknown","transcript_path":"/tmp/missing.jsonl","hook_event_name":"PermissionRequest"}"#.utf8)
         try check(ObservationClassifier.codexHook(missing) == nil, "unknown work-end emitted")

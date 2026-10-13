@@ -4,6 +4,7 @@ import CharCore
 import CharObservations
 
 let input = FileHandle.standardInput.readDataToEndOfFile()
+let environment = ProcessInfo.processInfo.environment
 let encoded: Data?
 if CommandLine.arguments.contains("--kimi") {
     encoded = NewAgentHooks.kimi(input).flatMap { try? JSONEncoder().encode($0) }
@@ -13,11 +14,10 @@ if CommandLine.arguments.contains("--kimi") {
     else if CommandLine.arguments.contains("--pi") { event = PiObservationClassifier.hook(input) }
     else if CommandLine.arguments.contains("--codex") { event = ObservationClassifier.codexHook(input) }
     else { event = ObservationClassifier.claudeHook(input) }
-    encoded = event.flatMap { try? JSONEncoder().encode($0) }
+    encoded = ObservationClassifier.withTerminalIdentity(event, environment: environment).flatMap { try? JSONEncoder().encode($0) }
 }
 guard let encoded else { exit(0) }
 
-let environment = ProcessInfo.processInfo.environment
 let defaultPath = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Char/harness-hooks.jsonl")
 let destination = environment["CHAR_HOOK_EVENTS"].map { URL(fileURLWithPath: $0) } ?? defaultPath

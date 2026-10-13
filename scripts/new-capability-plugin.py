@@ -14,14 +14,16 @@ p.add_argument('--name', required=True)
 p.add_argument('--bundle', required=True)
 p.add_argument('--work-end')
 p.add_argument('--interface', choices=['cli', 'desktop', 'application'], default='application')
-p.add_argument('--capabilities', required=True, help='comma-separated monitor,visit,origin,lifecycle')
+p.add_argument('--capabilities', required=True, help='comma-separated monitor,visit,origin,lifecycle,feedback,intervention,sessionFocus')
 p.add_argument('--icon', type=pathlib.Path, help='verified official or user-provided PNG to copy into the package')
 a = p.parse_args()
 caps = a.capabilities.split(',')
-if any(c not in ['monitor', 'visit', 'origin', 'lifecycle'] for c in caps) or len(caps) != len(set(caps)):
+if any(c not in ['monitor', 'visit', 'origin', 'lifecycle', 'feedback', 'intervention', 'sessionFocus'] for c in caps) or len(caps) != len(set(caps)):
     p.error('choose unique supported capabilities')
 if 'monitor' in caps and not a.work_end:
     p.error('monitor requires --work-end')
+if set(caps) & {'feedback', 'intervention', 'sessionFocus'} and ('monitor' not in caps or not a.work_end):
+    p.error('interaction capabilities require monitor and --work-end')
 for value in [a.id] + ([a.work_end] if a.work_end else []):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value):
         p.error('invalid namespaced identity')

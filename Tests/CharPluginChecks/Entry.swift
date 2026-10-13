@@ -7,6 +7,8 @@ enum Failure: Error { case check(String) }
 func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.check(message) } }
 @main struct PluginChecks {
     @MainActor static func main() async throws {
+        try await codexAsyncCardChecks()
+        try await feedbackProtocolChecks()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("char-capability-check-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)

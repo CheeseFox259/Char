@@ -37,7 +37,7 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 | `release` | origin | params `token`；释放该锚点，result `{}`；幂等，不关闭客户端内容 |
 | `install` / `update` / `uninstall` | lifecycle | result 与 inspect 相同；可选 params `retainSharedIntegration` 为内置共享安装提示 |
 
-`outcome` 只有 `exact`、`fallback`、`unavailable`。`exact` 响应必须附 `verified:true`。只激活应用是 fallback；失败是 unavailable，不能悄悄报告成功。实际运行时，visit 还核对前台 bundle；回城先确认来源 PID 仍存活并激活该实例，再 focus，再 check 确认 active 才认可 exact。插件负责使用客户端正式接口确认具体对象，宿主无法独立验证插件内部 API 的真实性。
+`outcome` 只有 `exact`、`fallback`、`unavailable`。`exact` 响应必须附 `verified:true`，建议回显 `nativeID` 和目标应用的 `applicationProcessID`（CLI 进程 PID 不能代替终端应用 PID）。只激活应用是 fallback；失败是 unavailable，不能悄悄报告成功。实际运行时，visit 核对前台 bundle，exact 还核对回显的应用 PID 和存活实例；旧 adapter 没有应用 PID 时，仅在该 bundle 确实只有一个存活实例时认可 exact，回显会话不符一律拒绝。回城先确认来源 PID 仍存活并激活该实例，再 focus，再 check 确认 active 才认可 exact。插件负责使用客户端正式接口确认具体对象，宿主无法独立验证插件内部 API 的真实性。
 
 `valid:false` 仅表示确定关闭/失效；无法查询应为 null 或返回错误，保留重试。`active` 必须确认原 token 真正处于当前焦点。锚点绑定插件进程实例和来源应用 PID，不可跨进程重启复用；Char 自身不能成为起点。默认首次起点和连续访问规则在 Char 内核，插件不实现自己的导航栈。
 
@@ -58,6 +58,27 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 | `target` | 可选对象，含 processID、tmuxPaneID、sourcePath 必要元数据；应用身份由清单覆盖 |
 
 只使用可信原生事件或增量日志，正文关键词和“很久没输出”不能推断原因。启动/重新启用从新活动开始，不回放历史记录。日志实现保持完整行、EOF 基线、截短/轮转、关闭水位；公共过滤、排序、重复/乱序、已查看、声音与 Hold 交给 Char。
+
+## 可选交互扩展 interaction-v1
+
+保留基础 JSONL `version:1`。新增 `feedback`、`intervention`、`sessionFocus` 清单能力要求同包具备 `monitor` 和工作端身份；旧清单无需升级。`hello` 响应必须显式包含 `extensions:["interaction-v1"]`，反馈还须包含实际可提交的 `feedbackKinds`（`approval`、`questionnaire`、`shortReply`）。没有协商时拒绝新方法和新语义，旧监控、访问与回城继续可用。
+
+普通事件可增加 `target.sessionName`、`target.projectPath`。只有声明 `intervention` 且协商成功的 adapter 才能发送 `intervention:"userInput"`，证明用户在该根会话提交了新输入。事件时间必须是真实发生时间，不能用转发时间重放旧介入。工具继续和自动审批仍是普通 running。
+
+反馈事件使用 `{"version":1,"feedback":{...}}`，内容为：`workEnd`、`nativeID`、`requestID`、`revision`、`stoppedAt`（ISO8601，本次停顿开始时间）、`kind`、完整 `title`、完整 `detail`、`questions`。每个问题含 `id`、完整 `prompt`、`options`（每项 `id/title/detail`）、`multiple`、`required`、`allowsText`、`defaults`（选项 ID 数组）。所有字段必须提供；不是短回复的问卷也可以在原生允许时包含文本。审批只能有一个单选问题，选项是原生支持的决定与范围；短回复只有一个允许文本的问题。
+
+宿主覆盖工作端归属、插件 ID 和进程实例身份。反馈正文与组合答案各最多 256KiB，最多32问题、每问题64选项，其他身份最多1024 UTF-8字节；每进程待取反馈最多64项，router 当前记录及在途身份各最多64项，关闭会话、已查看或插件实例失效时清理。越界、容量不足或无法完整呈现时保留原生跳转，不开放反馈。输入不进入监控日志或形象事件；关闭窗口后的在途记录仅保留请求及提交身份。
+
+| 方法 | 参数与结果 |
+| --- | --- |
+| `feedback.check` | params：`nativeID/requestID/revision`；result：相同 `requestID/revision` 和 `valid:true/false`。核验真实未处理的请求，不凭缓存猜有效。 |
+| `feedback.submit` | 同上，增加 `submissionID` 及 `answers`：以问题 ID 为键，每个值为 `selected`（选项 ID 数组）和可选 `text`。adapter 必须再次原子核验身份与有效性，只应用一次；result 回显 `requestID/revision/submissionID` 和 `status`。 |
+| `feedback.result` | 用相同身份查询原生提交结果；不得通过再次提交实现查询。适配器按实际机制提供，宿主不自动重试未知提交。 |
+| `session.focus` | params：前台应用 `processID`；result：真正键盘焦点会话的 `nativeID/processID/verified:true`。不能确认则返回 `verified:false`。后台 active 或可见 pane 不够。 |
+
+提交 `status` 为 `accepted/rejected/unknown/expired/externallyAnswered/canceled`。`accepted` 必须证明原生客户端接收该次答案，`externallyAnswered` 必须证明用户已在其他入口回答该请求；请求消失、自动审批、取消或工具继续不能冒充接收。普通请求仍为3秒，提交前核验与提交共享同一三秒截止时间；用户阅读期间没有在途宿主请求，桥接由 adapter 管理。提交核验超时归为未知，宿主禁止重发。反馈进程随请求通道保持存活，由宿主管理并清理。
+
+宿主同一时间只展示一个窗口，关闭丢弃输入但不取消已发送的原生动作。窗口打开时仅核验该请求，准确焦点只查询前台相关工作端，均共用现有调度。实机能力记录与开发进程 fixture 分别验收；协商成功本身不证明客户端能力。
 
 ## 生命周期与成本
 

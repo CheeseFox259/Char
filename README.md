@@ -66,6 +66,12 @@ CLI 支持 **Warp** 和 **Warp + tmux**。其他终端也可通过自定义插�
 
 点击 Agent 气泡时，通常打开对应应用最近使用的位置；提供准确导航的插件可定位到具体会话。更多见 [回城指南](docs/attention-trip.md)。
 
+没有提醒时，单个活跃会话可直接进入；多个会话才展开选择。有提醒仍优先直达。可靠原生用户介入可自动消除对应那次提醒；当前已验证 Claude 的手动 slash command，普通文本提交仍未验证。应用在前台或 Agent 自行继续运行不会被当作已查看。
+
+微信插件用于应用级回城，返回仍存活的微信应用最近位置，不定位聊天或监控消息。VS Code 扩展用于返回原编辑器标签或终端；关闭或焦点不明确时不承诺准确返回，也不提供 Agent 监控或问答。
+
+**设置 → 注意力与声音 → 实验：在气泡内反馈** 默认关闭。只有插件提供可靠的当前请求、提交和原生接收确认时才展开问卷、短回复或审批窗口；关闭即丢弃输入，异常后直接进入 Agent。客户端实际支持范围与待验收能力见 [原生交互能力记录](docs/native-interaction-capabilities.md)。
+
 ## 添加自己的插件
 
 你使用的软件不在列表里，也可以接入 Char。插件可提供状态提醒、跳转、准确回城和安装维护，按需求组合。
@@ -112,3 +118,5 @@ Char 的占用会随形象、气泡数量、插件和设置窗口变化，启动
 [MIT](LICENSE) © 2026 CheeseFox。客户端名称、图标和角色素材属于各自权利人。
 
 菲比语音来自 [Genius-Society/phoebe_chubby](https://github.com/Genius-Society/phoebe_chubby)，遵循 [CC BY-NC-SA 4.0](https://github.com/Genius-Society/phoebe_chubby/blob/main/LICENSE)。素材来源与许可见 [说明](examples/appearance/feibi/ASSET-NOTICES.md)。
+
+Char 1.3.0 默认内置 Codex Desktop 原生反馈插件；设置中开启实验后支持已验证的问卷、短回复与单次命令审批。[发布说明](docs/release-notes-1.3.0.md) · [其他插件接入指南](docs/plugin-inline-feedback.md) · [能力缺口](docs/plugin-feedback-gaps.md)。

@@ -67,7 +67,7 @@ struct SettingsView: View {
                 Picker(l("语言", "Language"), selection: Binding(get: { runtime.settings.language }, set: runtime.setLanguage)) {
                     Text("中文").tag(AppLanguage.chinese); Text("English").tag(AppLanguage.english)
                 }
-                Toggle(l("登录时启动", "Launch at login"), isOn: Binding(get: { runtime.settings.launchAtLogin }, set: runtime.setLogin)).disabled(runtime.demo)
+                Toggle(l("登录时启动", "Launch at login"), isOn: Binding(get: { runtime.settings.launchAtLogin }, set: runtime.setLogin)).disabled(runtime.demo || !runtime.canManageLoginAtLogin)
                 LabeledContent(l("启动状态", "Login status"), value: runtime.loginStatus)
                 if let failure = runtime.loginFailure { Text(failure.message(language: runtime.settings.language)).foregroundStyle(.red).textSelection(.enabled) }
             }
@@ -77,6 +77,10 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             category("attention", l("注意力与声音", "Attention & sound")) {
+                Toggle(l("实验：在气泡内反馈", "Experimental: reply in bubble"), isOn: $runtime.settings.inlineFeedbackEnabled)
+                    .onChange(of: runtime.settings.inlineFeedbackEnabled) { _ in runtime.saveSettings() }
+                Text(l("仅可靠的当前问卷、短回复或审批请求会展开；不可用时直接进入 Agent。关闭窗口不保留输入。", "Only verified current questions, requested replies or approvals expand. Otherwise open the Agent. Closing discards input."))
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text(l("停顿过滤（秒）", "Stop filter (seconds)")); Spacer()
                     TextField(l("秒", "Seconds"), value: $runtime.settings.filterSeconds, format: .number).labelsHidden()

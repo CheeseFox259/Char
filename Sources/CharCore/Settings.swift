@@ -20,11 +20,12 @@ public struct CharSettings: Equatable, Codable, Sendable {
     public var collapsedSettingsSections: Set<String>
     public var launchAtLogin: Bool
     public var language: AppLanguage
+    public var inlineFeedbackEnabled: Bool
 
     public init(filterSeconds: TimeInterval = 10, graceSeconds: TimeInterval = 300,
                 soundEnabled: Bool = true, audioFilePath: String? = nil, launchAtLogin: Bool = true, language: AppLanguage = .systemDefault,
                 originPolicy: OriginPolicy = .original, applicationOrigins: Bool = true,
-                attentionAudioPaths: [String: String]? = nil, collapsedSettingsSections: Set<String> = ["general", "return", "plugins", "performance"]) {
+                attentionAudioPaths: [String: String]? = nil, collapsedSettingsSections: Set<String> = ["general", "return", "plugins", "performance"], inlineFeedbackEnabled: Bool = false) {
         self.originPolicy = originPolicy; self.applicationOrigins = applicationOrigins
         self.filterSeconds = filterSeconds
         self.graceSeconds = graceSeconds
@@ -34,10 +35,11 @@ public struct CharSettings: Equatable, Codable, Sendable {
         self.collapsedSettingsSections = collapsedSettingsSections
         self.launchAtLogin = launchAtLogin
         self.language = language
+        self.inlineFeedbackEnabled = inlineFeedbackEnabled
         self = normalized()
     }
 
-    private enum CodingKeys: String, CodingKey { case filterSeconds, graceSeconds, soundEnabled, audioFilePath, attentionAudioPaths, collapsedSettingsSections, launchAtLogin, language, originPolicy, applicationOrigins }
+    private enum CodingKeys: String, CodingKey { case filterSeconds, graceSeconds, soundEnabled, audioFilePath, attentionAudioPaths, collapsedSettingsSections, launchAtLogin, language, originPolicy, applicationOrigins, inlineFeedbackEnabled }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(filterSeconds: try values.decode(TimeInterval.self, forKey: .filterSeconds),
@@ -49,7 +51,8 @@ public struct CharSettings: Equatable, Codable, Sendable {
                   originPolicy: try values.decodeIfPresent(OriginPolicy.self, forKey: .originPolicy) ?? .original,
                   applicationOrigins: try values.decodeIfPresent(Bool.self, forKey: .applicationOrigins) ?? true,
                   attentionAudioPaths: try values.decodeIfPresent([String: String].self, forKey: .attentionAudioPaths),
-                  collapsedSettingsSections: try values.decodeIfPresent(Set<String>.self, forKey: .collapsedSettingsSections) ?? ["general", "return", "plugins", "performance"])
+                  collapsedSettingsSections: try values.decodeIfPresent(Set<String>.self, forKey: .collapsedSettingsSections) ?? ["general", "return", "plugins", "performance"],
+                  inlineFeedbackEnabled: try values.decodeIfPresent(Bool.self, forKey: .inlineFeedbackEnabled) ?? false)
     }
 
     /// Invalid durations revert to their defaults. Zero is a valid immediate threshold.

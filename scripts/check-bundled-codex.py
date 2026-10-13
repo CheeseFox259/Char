@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Verify the downloaded app ships the exact generated default runtime."""
+import json
+from pathlib import Path
+import sys
+
+root = Path(__file__).resolve().parent.parent
+expected = root / 'integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration'
+actual = Path(sys.argv[1]) / 'Contents/Resources/Integrations/codex-desktop-feedback.charintegration'
+files = {'manifest.json', 'adapter.py', 'transport.py', 'async_questions.py',
+         'permissions.py', 'command_approvals.py', 'icons/client.png'}
+for package in (expected, actual):
+    found = {str(p.relative_to(package)) for p in package.rglob('*') if p.is_file()}
+    if found != files or any(p.is_symlink() for p in package.rglob('*')):
+        raise SystemExit(f'Unexpected bundled runtime content: {package}')
+for name in files:
+    if (expected / name).read_bytes() != (actual / name).read_bytes():
+        raise SystemExit(f'Bundled runtime differs: {name}')
+manifest = json.loads((actual / 'manifest.json').read_text())
+if (manifest['id'], manifest['workEnd'], manifest['version']) != ('builtin.agent.codexDesktop', 'codexDesktop', '0.6.0'):
+    raise SystemExit('Incorrect default Codex identity/version')
+if set(manifest['adapter']['capabilities']) != {'monitor', 'feedback'} or manifest['adapter']['configuration'] != {}:
+    raise SystemExit('Unexpected default feedback capabilities/configuration')
+print('Bundled Codex: canonical 0.6.0, exact runtime bytes, empty production configuration passed')

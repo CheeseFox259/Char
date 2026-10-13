@@ -13,7 +13,7 @@ import CharPluginHost
         do {
             let catalog = try IntegrationPluginStore(directory:root.appendingPathComponent("catalog"))
             for item in catalog.entries { try catalog.setEnabled(false,for:item.id) }
-            let entry = try catalog.importPackage(at:URL(fileURLWithPath:args[2]))
+            let entry = try catalog.importPackage(at:URL(fileURLWithPath:args[2]), replacingExisting: true)
             guard var descriptor = entry.plugin.adapter, entry.plugin.schemaVersion == 3 else { throw AdapterFailure.unavailable("Package has no process adapter; use char-package-check for configuration-only packages") }
             var plugin = entry.plugin
             var environment = ["PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME":FileManager.default.homeDirectoryForCurrentUser.path,

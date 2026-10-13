@@ -5,6 +5,7 @@ public struct CodexSession: Equatable {
     public let id: String
     public let workEnd: WorkEnd
     public let isLocalRoot: Bool
+    public var projectPath: String?
 
     public init(id: String, workEnd: WorkEnd, isLocalRoot: Bool) {
         self.id = id
@@ -14,6 +15,24 @@ public struct CodexSession: Equatable {
 }
 
 public enum ObservationClassifier {
+    public static func withTerminalIdentity(_ event: ObservationEvent?, environment: [String: String]) -> ObservationEvent? {
+        guard var event, [.claudeCode, .codexCLI, .pi, .kimiCLI].contains(event.key.workEnd) else { return event }
+        event.target.terminalIdentityObserved = true
+        event.target.terminalSessionUUID = nil
+        if let pane = environment["TMUX_PANE"] { event.target.tmuxPaneID = pane }
+        guard environment["TERM_PROGRAM"] == "WarpTerminal",
+              let uuid = environment["WARP_TERMINAL_SESSION_UUID"], uuid.count == 32,
+              uuid.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let focus = environment["WARP_FOCUS_URL"] else { return event }
+        let bundle: String
+        if focus == "warposs://session/\(uuid)" { bundle = "dev.warp.WarpOss" }
+        else if focus == "warp://session/\(uuid)" { bundle = "dev.warp.Warp-Stable" }
+        else { return event }
+        event.target.bundleIdentifier = bundle
+        if environment["TMUX"] == nil && event.target.tmuxPaneID == nil { event.target.terminalSessionUUID = uuid.lowercased() }
+        else { event.target.terminalSessionUUID = nil }
+        return event
+    }
     private static let dateFormatter = ISO8601DateFormatter()
     private static let fractionalFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -77,7 +96,9 @@ public enum ObservationClassifier {
         let remote = source == "remote" || source == "cloud" || (payload["thread_source"] as? String) == "remote"
         let child = payload["parent_thread_id"] != nil || payload["agent_path"] != nil
             || (payload["thread_source"] as? String) == "subagent" || payload["source"] is [String: Any]
-        return CodexSession(id: id, workEnd: workEnd, isLocalRoot: !remote && !child)
+        var session = CodexSession(id: id, workEnd: workEnd, isLocalRoot: !remote && !child)
+        session.projectPath = payload["cwd"] as? String
+        return session
     }
 
     public static func codex(_ data: Data, sourcePath: String, session: CodexSession?,
@@ -105,8 +126,10 @@ public enum ObservationClassifier {
         default: return (session, nil, pending)
         }
         guard let timestamp = date(record["timestamp"]) else { return (session, nil, pendingQuestionCallIDs) }
+        var destination = target(session.workEnd, payload, sourcePath)
+        if destination.projectPath == nil { destination.projectPath = session.projectPath }
         let event = ObservationEvent(key: SessionKey(workEnd: session.workEnd, nativeID: session.id),
-                                     target: target(session.workEnd, payload, sourcePath), timestamp: timestamp, state: state)
+                                     target: destination, timestamp: timestamp, state: state)
         return (session, event, pending)
     }
 
@@ -118,7 +141,7 @@ public enum ObservationClassifier {
               !path.contains("/subagents/") else { return nil }
         let state: SessionState
         switch kind {
-        case "UserPromptSubmit", "SessionStart", "PostToolUse", "PostToolUseFailure", "ElicitationResult": state = .running
+        case "UserPromptSubmit", "UserPromptExpansion", "SessionStart", "PostToolUse", "PostToolUseFailure", "ElicitationResult": state = .running
         case "PreToolUse":
             if record["tool_name"] as? String == "AskUserQuestion" { state = .stopped(.question) }
             else { state = .running }
@@ -141,7 +164,10 @@ public enum ObservationClassifier {
         default: return nil
         }
         return ObservationEvent(key: SessionKey(workEnd: .claudeCode, nativeID: id),
-                                target: target(.claudeCode, record, path), timestamp: timestamp, state: state)
+                                target: target(.claudeCode, record, path), timestamp: timestamp, state: state,
+                                // Submit also fires for scheduled tasks and agent messages.
+                                // Expansion is the separately verified user command path.
+                                intervention: kind == "UserPromptExpansion" && record["expansion_type"] as? String == "slash_command" ? .userInput : nil)
     }
 
     /// Codex hooks do not identify CLI versus Desktop, so require a matching local session journal.
@@ -167,13 +193,16 @@ public enum ObservationClassifier {
         default: return nil
         }
         return ObservationEvent(key: SessionKey(workEnd: session.workEnd, nativeID: id),
-                                target: target(session.workEnd, record, path), timestamp: timestamp, state: state)
+                                target: target(session.workEnd, record, path), timestamp: timestamp, state: state,
+                                intervention: nil)
     }
 
     private static func target(_ workEnd: WorkEnd, _ record: [String: Any], _ sourcePath: String) -> SessionTarget {
         let bundle = workEnd == .codexDesktop ? "com.openai.codex" : "dev.warp.Warp-Stable"
         let pane = (record["tmux_pane"] ?? record["tmuxPaneID"]) as? String
         let pid = (record["pid"] as? NSNumber)?.int32Value
-        return SessionTarget(bundleIdentifier: bundle, tmuxPaneID: pane, processID: pid, sourcePath: sourcePath)
+        return SessionTarget(bundleIdentifier: bundle, tmuxPaneID: pane, processID: pid, sourcePath: sourcePath,
+                             sessionName: (record["session_name"] ?? record["session_title"]) as? String,
+                             projectPath: record["cwd"] as? String)
     }
 }

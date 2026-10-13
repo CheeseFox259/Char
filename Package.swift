@@ -31,7 +31,7 @@ let package = Package(
         .executableTarget(name: "CharPluginChecks", dependencies: ["CharCore", "CharPluginHost"], path: "Tests/CharPluginChecks"),
         .executableTarget(name: "CharCoreChecks", dependencies: ["CharCore"], path: "Tests/CharCoreChecks", resources: [.copy("Fixtures")]),
         .executableTarget(name: "CharObservationChecks", dependencies: ["CharObservations"], path: "Tests/CharObservationChecks"),
-        .executableTarget(name: "CharPlatformChecks", dependencies: ["CharPlatform"], path: "Tests/CharPlatformChecks")
+        .executableTarget(name: "CharPlatformChecks", dependencies: ["CharPlatform"], path: "Tests/CharPlatformChecks", exclude: ["Fixtures"])
     ],
     swiftLanguageModes: [.v5]
 )

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 3,
+  "id": "char.feedback.test.short-reply",
+  "name": "Char 测试·短回复",
+  "bundleIdentifier": "dev.warp.WarpOss",
+  "version": "1.0.0",
+  "clientInterface": "application",
+  "workEnd": "char.feedback.test.short-reply",
+  "icon": "icon.png",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "feedback"
+    ],
+    "configuration": {
+      "kind": "shortReply",
+      "result": "accepted"
+    }
+  }
+}

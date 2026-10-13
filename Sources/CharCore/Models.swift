@@ -48,12 +48,19 @@ public struct SessionTarget: Hashable, Codable, Sendable {
     public var tmuxPaneID: String?
     public var processID: Int32?
     public var sourcePath: String?
+    public var sessionName: String?
+    public var projectPath: String?
+    public var terminalSessionUUID: String?
+    public var terminalIdentityObserved: Bool?
 
-    public init(bundleIdentifier: String, tmuxPaneID: String? = nil, processID: Int32? = nil, sourcePath: String? = nil) {
+    public init(bundleIdentifier: String, tmuxPaneID: String? = nil, processID: Int32? = nil, sourcePath: String? = nil,
+                sessionName: String? = nil, projectPath: String? = nil, terminalSessionUUID: String? = nil) {
         self.bundleIdentifier = bundleIdentifier
         self.tmuxPaneID = tmuxPaneID
         self.processID = processID
         self.sourcePath = sourcePath
+        self.sessionName = sessionName; self.projectPath = projectPath
+        self.terminalSessionUUID = terminalSessionUUID
     }
 }
 
@@ -61,19 +68,23 @@ public enum SessionState: Equatable, Codable, Sendable {
     case running, stopped(StopReason), closed
 }
 
+public enum NativeIntervention: String, Codable, Sendable { case userInput }
+
 public struct ObservationEvent: Equatable, Codable, Sendable {
     public var key: SessionKey
     public var target: SessionTarget
     public var timestamp: Date
     public var state: SessionState
     public var isChild: Bool
+    public var intervention: NativeIntervention?
 
-    public init(key: SessionKey, target: SessionTarget, timestamp: Date, state: SessionState, isChild: Bool = false) {
+    public init(key: SessionKey, target: SessionTarget, timestamp: Date, state: SessionState, isChild: Bool = false, intervention: NativeIntervention? = nil) {
         self.key = key
         self.target = target
         self.timestamp = timestamp
         self.state = state
         self.isChild = isChild
+        self.intervention = intervention
     }
 }
 

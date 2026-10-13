@@ -25,3 +25,17 @@ export function appendObservation(destination, event) {
     if (writeSync(descriptor, line) !== line.length) throw new Error('Incomplete observation append');
   } finally { closeSync(descriptor); }
 }
+
+/** Bind the direct terminal only; inherited tmux UUIDs do not identify its attached client. */
+export function terminalTarget(target, environment = process.env) {
+  const result = { ...target, terminalIdentityObserved: true };
+  delete result.terminalSessionUUID;
+  if (environment.TMUX_PANE) result.tmuxPaneID = environment.TMUX_PANE;
+  const uuid = environment.WARP_TERMINAL_SESSION_UUID;
+  if (environment.TERM_PROGRAM !== 'WarpTerminal' || !/^[a-fA-F0-9]{32}$/.test(uuid || '')) return result;
+  if (environment.WARP_FOCUS_URL === `warposs://session/${uuid}`) result.bundleIdentifier = 'dev.warp.WarpOss';
+  else if (environment.WARP_FOCUS_URL === `warp://session/${uuid}`) result.bundleIdentifier = 'dev.warp.Warp-Stable';
+  else return result;
+  if (!environment.TMUX && !result.tmuxPaneID) result.terminalSessionUUID = uuid.toLowerCase();
+  return result;
+}

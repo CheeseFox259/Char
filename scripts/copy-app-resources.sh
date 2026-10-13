@@ -22,6 +22,8 @@ mkdir -p "$destination/Skins"
 for skin in "$repo_root"/Resources/Skins/*.charpet; do
     copy_resource "$skin" "$destination/Skins/$(basename "$skin")"
 done
+python3 "$repo_root/integrations/codex-desktop-feedback/build-packages.py"
+copy_resource "$repo_root/integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration" "$destination/Integrations/codex-desktop-feedback.charintegration"
 find "$destination" -name AGENTS.md -delete
 mkdir -p "$destination/Examples"
 copy_resource "$repo_root/examples/integrations/minimax-code/packages/minimax-code-cli.charintegration" "$destination/Examples/minimax-code-cli.charintegration"

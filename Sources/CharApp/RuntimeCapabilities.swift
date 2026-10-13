@@ -36,19 +36,26 @@ extension CompanionRuntime {
     }
     func configureCapabilityHost() {
         capabilityRevision += 1; let revision = capabilityRevision
+        let began = Date()
+        nextCapabilityRetry = began.addingTimeInterval(10)
         let entries = pluginEntries.map(effectiveCapabilityEntry)
         Task { [weak self] in
             guard let self, revision == self.capabilityRevision else { return }
             await self.capabilityHost?.configure(entries)
             guard revision == self.capabilityRevision else { return }
-            self.refreshCapabilityHealth()
+            self.refreshCapabilityHealth(at: began)
             if let anchor = self.router.snapshot.hold?.anchor, let origin = self.capabilityOrigins[anchor.id],
                self.capabilityHost?.instanceID(origin.pluginID) != origin.instanceID { self.router.invalidateAnchor(id: anchor.id); self.publish() }
         }
     }
-    func refreshCapabilityHealth() {
+    func refreshCapabilityHealth(at date: Date = Date()) {
         let next = capabilityHost?.health ?? [:]
         if next != pluginHealth { pluginHealth = next }
+        let desiredLocal = enabledWorkEnds.subtracting(externallyMonitoredWorkEnds)
+        guard desiredLocal != observationGeneration.localEnabled else { return }
+        observationGeneration.configure(enabled: enabledWorkEnds, externallyMonitored: externallyMonitoredWorkEnds, at: date)
+        let configuration = observationGeneration
+        Task { await worker?.configure(configuration) }
     }
     func pluginAction(_ id: String, method: String) {
         guard !busy, let entry = pluginEntries.first(where: { $0.id == id }), let host = capabilityHost else { return }
@@ -113,20 +120,65 @@ extension CompanionRuntime {
             return (result["valid"] as? Bool, result["active"] as? Bool == true && (demo || foreground?.processID == origin.processID))
         } catch { return (nil, false) }
     }
-    func visitCapability(_ end: WorkEnd, target: SessionTarget) async -> NavigationOutcome {
+    func visitCapability(_ end: WorkEnd, nativeID: String, target: SessionTarget) async -> NavigationOutcome {
         guard let entry = pluginEntries.first(where: { $0.enabled && $0.plugin.workEnd == end && $0.plugin.adapter?.capabilities.contains(.visit) == true }),
               let host = capabilityHost else { return await platform?.activate(workEnd: end, target: target) ?? .fallback }
         do {
-            var params: [String: Any] = ["nativeID": router.nextVisit(for: end)?.key.nativeID ?? "", "bundleIdentifier": entry.plugin.bundleIdentifier]
+            var params: [String: Any] = ["nativeID": nativeID, "bundleIdentifier": entry.plugin.bundleIdentifier]
             if let pid = target.processID { params["processID"] = Int(pid) }
             if let pane = target.tmuxPaneID { params["tmuxPaneID"] = pane }
             if let path = target.sourcePath { params["sourcePath"] = path }
             let result = try await host.request(entry.id, method: "visit", params: params)
             guard let raw = result["outcome"] as? String, let outcome = NavigationOutcome(rawValue: raw),
                   outcome != .exact || result["verified"] as? Bool == true else { return .unavailable }
-            if !demo, outcome != .unavailable, WorkspaceRuntime().foregroundApplication()?.bundleIdentifier != entry.plugin.bundleIdentifier { return .unavailable }
+            if !demo, outcome != .unavailable {
+                let workspace = WorkspaceRuntime()
+                guard let foreground = workspace.foregroundApplication(), foreground.bundleIdentifier == entry.plugin.bundleIdentifier else { return .unavailable }
+                if outcome == .exact {
+                    if let claimed = result["applicationProcessID"] {
+                        guard (claimed as? NSNumber)?.int32Value == foreground.processID,
+                              workspace.isRunning(bundleID: entry.plugin.bundleIdentifier, processID: foreground.processID) else { return .unavailable }
+                    } else if !workspace.hasUniqueRunningInstance(bundleID: entry.plugin.bundleIdentifier) { return .unavailable }
+                    if let echoed = result["nativeID"], echoed as? String != nativeID { return .unavailable }
+                }
+            }
             return outcome
         } catch { return .unavailable }
+    }
+    func exactCapabilityFocus() async -> SessionKey? {
+        // A nonactivating key panel can own typing while NSWorkspace still names the underlying Agent app.
+        guard interactionPanel?.isKeyWindow != true else { return nil }
+        guard let foreground = WorkspaceRuntime().foregroundApplication() else { return nil }
+        let choices = enabledWorkEnds.flatMap { router.visitCandidates(for: $0) }
+            + router.snapshot.bubbles.flatMap { $0.items }.compactMap { router.visitRequest(for: $0.key) }
+        let warpChoices = choices.filter { choice in
+            choice.target.terminalSessionUUID != nil && choice.target.tmuxPaneID == nil &&
+                choice.target.bundleIdentifier == foreground.bundleIdentifier &&
+                pluginEntries.contains { $0.enabled && $0.plugin.workEnd == choice.key.workEnd &&
+                    ($0.plugin.bundleIdentifier == foreground.bundleIdentifier ||
+                     ($0.plugin.bundleIdentifier == MacOSPlatform.warpBundleID && foreground.bundleIdentifier == "dev.warp.WarpOss")) }
+        }
+        if warpChoices.contains(where: { $0.state != .running }), let uuid = await platform?.focusedWarpSessionUUID(), interactionPanel?.isKeyWindow != true,
+           WorkspaceRuntime().foregroundApplication()?.processID == foreground.processID {
+            let matching = Set(warpChoices.filter { $0.target.terminalSessionUUID == uuid }.map(\.key))
+            if matching.count == 1, let key = matching.first,
+               warpChoices.contains(where: { $0.key == key && $0.state != .running }) { return key }
+        }
+        guard let host = capabilityHost else { return nil }
+        // Query only adapters belonging to the application that currently owns keyboard focus.
+        for entry in pluginEntries where entry.enabled && entry.plugin.bundleIdentifier == foreground.bundleIdentifier && entry.plugin.adapter?.capabilities.contains(.sessionFocus) == true {
+            guard let end = entry.plugin.workEnd else { continue }
+            let instance = host.instanceID(entry.id)
+            guard let result = try? await host.request(entry.id, method: "session.focus", params: ["processID": Int(foreground.processID)]),
+                  result["verified"] as? Bool == true, let id = result["nativeID"] as? String,
+                  (result["processID"] as? NSNumber)?.int32Value == foreground.processID,
+                  host.instanceID(entry.id) == instance,
+                  interactionPanel?.isKeyWindow != true,
+                  WorkspaceRuntime().foregroundApplication()?.processID == foreground.processID else { continue }
+            let key = SessionKey(workEnd: end, nativeID: id)
+            if router.visitRequest(for: key) != nil { return key }
+        }
+        return nil
     }
     func returnToOrigin(_ anchor: ReturnAnchor) async -> NavigationOutcome {
         guard let origin = capabilityOrigins[anchor.id], let host = capabilityHost else { return await platform?.returnToSource(anchor) ?? (anchor.accuracy == .application ? .fallback : .exact) }

@@ -2,6 +2,73 @@ import Foundation
 import CharCore
 
 struct AttentionChecks {
+    func testTerminalIdentitySurvivesTranscriptEvents() throws {
+        let r = router(filter: 0)
+        var hooked = event("native", 0, .running)
+        hooked.target.bundleIdentifier = "dev.warp.WarpOss"
+        hooked.target.tmuxPaneID = nil
+        hooked.target.terminalSessionUUID = "c7598b11de4d4560877a5e3881619aaa"
+        var transcript = event("native", 1, .stopped(.turnEnded)); transcript.target.tmuxPaneID = nil
+        r.ingest([hooked, transcript]); r.advance(to: time(1))
+        try checkEqual(r.defaultVisit(for: .claudeCode)?.target.terminalSessionUUID, "c7598b11de4d4560877a5e3881619aaa")
+        try checkEqual(r.defaultVisit(for: .claudeCode)?.target.bundleIdentifier, "dev.warp.WarpOss")
+        var moved = event("native", 2, .running); moved.target.tmuxPaneID = nil
+        moved.target.terminalIdentityObserved = true
+        r.ingest([moved])
+        try check(r.visitRequest(for: key("native"))?.target.terminalSessionUUID == nil, "resuming in another terminal retained the previous pane identity")
+        hooked.timestamp = time(3)
+        r.ingest([hooked])
+        var closed = event("native", 4, .closed); closed.target.tmuxPaneID = nil
+        var resumed = event("native", 5, .running); resumed.target.tmuxPaneID = nil
+        r.ingest([closed, resumed])
+        try check(r.visitRequest(for: key("native"))?.target.terminalSessionUUID == nil, "a new process inherited the closed session's terminal binding")
+    }
+    func testReliableUserInputClearsOnlyItsPreviousStop() throws {
+        let r = router(filter: 0)
+        r.ingest([event("a", 0, .stopped(.question)), event("b", 0, .stopped(.approval))]); r.advance(to: time(0))
+        var input = event("a", 1, .running); input.intervention = .userInput
+        r.ingest([input]); r.advance(to: time(1))
+        try checkEqual(r.snapshot.bubbles.first?.items.map(\.key.nativeID), ["b"])
+        try check(r.snapshot.hold == nil)
+        r.ingest([event("a", 2, .stopped(.question))]); r.advance(to: time(2))
+        r.ingest([input]); r.advance(to: time(3))
+        try checkEqual(Set(r.snapshot.bubbles.first!.items.map(\.key.nativeID)), Set(["a", "b"]))
+        r.ingest([event("a", 4, .running)]); r.advance(to: time(4))
+        try check(r.snapshot.bubbles.first!.items.contains { $0.key == key("a") && $0.isPast })
+    }
+    func testSessionEntrySelectsWithoutRedirectingToNewReminder() throws {
+        let r = router()
+        r.ingest([event("a", 0, .running), event("b", 0, .running), event("child", 0, .running, child: true)])
+        try checkEqual(r.visitCandidates(for: .claudeCode).map(\.key.nativeID), ["a", "b"])
+        try check(r.defaultVisit(for: .claudeCode) == nil)
+        let selected = r.visitRequest(for: key("b"))!
+        r.ingest([event("a", 1, .stopped(.question))]); r.advance(to: time(11))
+        try checkEqual(r.defaultVisit(for: .claudeCode)?.key, key("a"))
+        r.completeVisit(selected, outcome: .fallback, sourceAnchor: anchor(), at: time(12))
+        try checkEqual(r.nextVisit(for: .claudeCode)?.key, key("a"))
+        try checkEqual(r.snapshot.hold?.anchor.id, "tab-a")
+        r.ingest([event("b", 13, .closed)])
+        try check(r.visitRequest(for: key("b")) == nil)
+    }
+
+    func testOldVisitCompletionDoesNotClearNewStop() throws {
+        let r = router(filter: 0)
+        r.ingest([event("a", 0, .stopped(.question))]); r.advance(to: time(0))
+        let clicked = r.defaultVisit(for: .claudeCode)!
+        r.ingest([event("a", 1, .running), event("a", 2, .stopped(.approval))]); r.advance(to: time(2))
+        r.completeVisit(clicked, outcome: .fallback, sourceAnchor: anchor(), at: time(3))
+        try checkEqual(r.nextVisit(for: .claudeCode)?.reason, .approval)
+    }
+    func testRunningSessionVisitCreatesHoldWithoutReminder() throws {
+        let r = router()
+        r.ingest([event("running", 0, .running)])
+        r.completeVisit(key: key("running"), outcome: .fallback, sourceAnchor: anchor(), at: time(1))
+        try checkEqual(r.snapshot.hold?.anchor.id, "tab-a")
+        try checkEqual(r.snapshot.navigationFeedback, .fallback)
+        try checkEqual(r.snapshot.bubbles.first?.count, 0)
+        try checkEqual(r.snapshot.bubbles.first?.runningCount, 1)
+        try check(r.drainEffects().isEmpty)
+    }
     func testDistinctReasonFeedback() throws {
         let r = router(filter: 0)
         r.ingest([event("question", 0, .stopped(.question)), event("failure", 0, .stopped(.failure)), event("end", 0, .stopped(.turnEnded))])

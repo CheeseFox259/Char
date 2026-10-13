@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 3,
+  "id": "char.feedback.test.unknown",
+  "name": "Char 测试·结果未知",
+  "bundleIdentifier": "dev.warp.WarpOss",
+  "version": "1.0.0",
+  "clientInterface": "application",
+  "workEnd": "char.feedback.test.unknown",
+  "icon": "icon.png",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "feedback"
+    ],
+    "configuration": {
+      "kind": "approval",
+      "result": "unknown"
+    }
+  }
+}

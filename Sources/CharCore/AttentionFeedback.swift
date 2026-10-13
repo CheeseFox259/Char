@@ -1,9 +1,10 @@
 import Foundation
 
 /// A stop occurrence survives reason changes, but never a resume followed by a new stop.
-public struct AttentionOccurrence: Hashable, Sendable {
+public struct AttentionOccurrence: Hashable, Codable, Sendable {
     public let key: SessionKey
     public let stoppedAt: Date
+    public init(key: SessionKey, stoppedAt: Date) { self.key = key; self.stoppedAt = stoppedAt }
     public var id: String { "\(key.workEnd.rawValue)/\(key.nativeID)/\(stoppedAt.timeIntervalSince1970)" }
 }
 
@@ -43,7 +44,7 @@ public struct AttentionFeedback: Sendable {
         return 1 + 0.5 * (1 - pow(1 - t, 3))
     }
     public func firstNotifiedAt(for item: AttentionItem) -> Date? { records[item.occurrence]?.firstNotifiedAt }
-    public mutating func advance(items: [AttentionItem], at now: Date, soundEnabled: Bool) -> [AttentionEffect] {
+    public mutating func advance(items: [AttentionItem], at now: Date, soundEnabled: Bool, paused: Set<AttentionOccurrence> = []) -> [AttentionEffect] {
         let active = Dictionary(uniqueKeysWithValues: items.filter { !$0.isPast }.map { ($0.occurrence, $0) })
         records = records.filter { active[$0.key] != nil }
         pending = pending.filter { active[$0.key]?.reason == $0.value.reason }
@@ -68,6 +69,7 @@ public struct AttentionFeedback: Sendable {
                 return a == b ? $0.occurrence.id < $1.occurrence.id : a < b
             }
             if let item = oldest, var record = records[item.occurrence], !record.escalated,
+               !paused.contains(item.occurrence),
                now.timeIntervalSince(record.firstNotifiedAt) >= Self.escalationSeconds {
                 record.escalated = true; records[item.occurrence] = record
                 pending[item.occurrence] = AttentionNotice(occurrence: item.occurrence, reason: item.reason, stage: .escalation, issuedAt: now, audible: soundEnabled)
@@ -77,8 +79,8 @@ public struct AttentionFeedback: Sendable {
         if pending.isEmpty { due = nil; return [] }
         if due == nil { due = now.addingTimeInterval(0.25) }
         guard now >= due! else { return [] }
-        let notices = pending.values.sorted { $0.occurrence.id < $1.occurrence.id }
-        pending.removeAll(); due = nil
+        let notices = pending.values.filter { !paused.contains($0.occurrence) }.sorted { $0.occurrence.id < $1.occurrence.id }
+        for notice in notices { pending.removeValue(forKey: notice.occurrence) }; due = nil
         return AttentionPresentationGroup.allCases.compactMap { group in
             let batch = notices.filter { $0.group == group }
             return batch.isEmpty ? nil : .notify(group, batch)

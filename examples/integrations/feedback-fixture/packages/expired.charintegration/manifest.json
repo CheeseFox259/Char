@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 3,
+  "id": "char.feedback.test.expired",
+  "name": "Char 测试·提交过期",
+  "bundleIdentifier": "dev.warp.WarpOss",
+  "version": "1.0.0",
+  "clientInterface": "application",
+  "workEnd": "char.feedback.test.expired",
+  "icon": "icon.png",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "feedback"
+    ],
+    "configuration": {
+      "kind": "approval",
+      "result": "expired"
+    }
+  }
+}

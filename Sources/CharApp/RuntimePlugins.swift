@@ -15,6 +15,9 @@ extension CompanionRuntime {
     var enabledWorkEnds: Set<WorkEnd> {
         Set(pluginEntries.filter(\.enabled).compactMap { $0.plugin.workEnd })
     }
+    var externallyMonitoredWorkEnds: Set<WorkEnd> {
+        (capabilityHost?.monitoredWorkEnds ?? []).intersection(enabledWorkEnds)
+    }
     var customPetAnchor: NSPoint { customPetAnchor(for: petPlacement) }
     func customPetAnchor(for placement: PetPlacement) -> NSPoint {
         let anchor = appearancePose(for: placement)?.anchor
@@ -100,8 +103,8 @@ extension CompanionRuntime {
                anchor.accuracy == .exact && capabilityOrigins[anchor.id] == nil && platform?.isAnchorValid(anchor) == false {
                 router.endHold()
             }
-            if !replaced.isEmpty { observationGeneration.configure(enabled: enabledWorkEnds.subtracting(replaced), at: Date()) }
-            observationGeneration.configure(enabled: enabledWorkEnds, at: Date())
+            if !replaced.isEmpty { observationGeneration.configure(enabled: enabledWorkEnds.subtracting(replaced), externallyMonitored: externallyMonitoredWorkEnds, at: Date()) }
+            observationGeneration.configure(enabled: enabledWorkEnds, externallyMonitored: externallyMonitoredWorkEnds, at: Date())
             let configuration = observationGeneration
             Task { await worker?.configure(configuration) }
             configureCapabilityHost()

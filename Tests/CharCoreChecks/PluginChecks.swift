@@ -19,6 +19,54 @@ struct PluginChecks {
         try checkEqual(restarted.entries.first { $0.id == id }?.enabled, true)
     }
 
+    func testBundledDefaultUpgradeAndRestore() throws {
+        let root = temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = root.appendingPathComponent("catalog")
+        let package = root.appendingPathComponent("default.charintegration")
+        let old = try IntegrationPluginStore(directory: catalog)
+        let id = "builtin.agent.codexDesktop"
+        try old.setEnabled(false, for: id)
+        var plugin = IntegrationPlugin(id: id, name: "Codex", workEnd: .codexDesktop,
+            bundleIdentifier: "com.openai.codex", version: "0.6.0",
+            adapter: AdapterDescriptor(runtime: .python3, entrypoint: "adapter.py", capabilities: [.monitor, .feedback]))
+        try writePackage(plugin, at: package)
+        try Data("# fixture runtime".utf8).write(to: package.appendingPathComponent("adapter.py"))
+        let fresh = try IntegrationPluginStore(directory: root.appendingPathComponent("fresh"), bundledPackages: [package])
+        try check(fresh.entries.first { $0.id == id }?.enabled == true)
+        try checkEqual(fresh.entries.first { $0.id == id }?.packageURL?.path, package.path)
+        let upgraded = try IntegrationPluginStore(directory: catalog, bundledPackages: [package])
+        let entry = upgraded.entries.first { $0.id == id }!
+        try check(entry.isBuiltIn && !entry.enabled)
+        try checkEqual(entry.packageURL?.path, package.path)
+        try checkEqual(entry.plugin.version, "0.6.0")
+        try checkEqual(upgraded.entries.count, 10)
+        // A later application bundle updates the implementation, not user state.
+        plugin.version = "0.7.0"
+        let nextPackage = root.appendingPathComponent("next.charintegration")
+        try writePackage(plugin, at: nextPackage)
+        try Data("# next runtime".utf8).write(to: nextPackage.appendingPathComponent("adapter.py"))
+        let next = try IntegrationPluginStore(directory: catalog, bundledPackages: [nextPackage])
+        try checkEqual(next.entries.first { $0.id == id }?.plugin.version, "0.7.0")
+        try checkEqual(next.entries.first { $0.id == id }?.enabled, false)
+        try checkEqual(next.entries.first { $0.id == id }?.packageURL?.path, nextPackage.path)
+        try next.remove(id: id)
+        let restarted = try IntegrationPluginStore(directory: catalog, bundledPackages: [package])
+        try check(!restarted.entries.contains { $0.id == id }, "deleted default resurrected")
+        try restarted.restoreBuiltIns()
+        try checkEqual(restarted.entries.first { $0.id == id }?.packageURL?.path, package.path)
+        // Imported replacements belong to the user, even after a host update.
+        plugin.version = "custom"
+        let custom = root.appendingPathComponent("custom.charintegration")
+        try writePackage(plugin, at: custom)
+        try Data("# custom runtime".utf8).write(to: custom.appendingPathComponent("adapter.py"))
+        let replacement = try restarted.importPackage(at: custom, replacingExisting: true)
+        let updated = try IntegrationPluginStore(directory: catalog, bundledPackages: [package])
+        try checkEqual(updated.entries.first { $0.id == id }?.plugin.version, "custom")
+        try checkEqual(updated.entries.first { $0.id == id }?.packageURL, replacement.packageURL)
+        try updated.restoreBuiltIns()
+        try checkEqual(updated.entries.first { $0.id == id }?.isBuiltIn, false)
+    }
+
     func testImportConflictsAndAtomicFailures() throws {
         let root = temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let catalog = root.appendingPathComponent("catalog")

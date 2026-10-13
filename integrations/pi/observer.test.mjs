@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { createCharExtension } from './observer.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'char-pi-'));
-const oldPane = process.env.TMUX_PANE;
+const terminalKeys = ['TMUX_PANE', 'TMUX', 'TERM_PROGRAM', 'WARP_FOCUS_URL', 'WARP_TERMINAL_SESSION_UUID'];
+const previousTerminal = Object.fromEntries(terminalKeys.map(key => [key, process.env[key]]));
 try {
   const capture = join(root, 'capture.py');
   const stream = join(root, 'events.jsonl');
@@ -27,6 +28,10 @@ try {
   const ctx = { sessionManager: { getSessionId: () => 'native-session', getSessionFile: () => '/private/session.jsonl' } };
   const emit = async (name, extra = {}) => handlers.get(name)?.({ type: name, ...extra }, ctx);
   delete process.env.TMUX_PANE;
+  delete process.env.TMUX;
+  process.env.TERM_PROGRAM = 'WarpTerminal';
+  process.env.WARP_TERMINAL_SESSION_UUID = 'c7598b11de4d4560877a5e3881619aaa';
+  process.env.WARP_FOCUS_URL = 'warposs://session/c7598b11de4d4560877a5e3881619aaa';
   await emit('ui_prompt_start', { title: 'PRIVATE UI TEXT' }); // Idle prompts are not agent stops.
   await emit('agent_start');
   await emit('message_end', { message: { role: 'assistant', stopReason: 'error', errorMessage: 'PRIVATE ERROR', content: 'PRIVATE OUTPUT' } });
@@ -36,6 +41,7 @@ try {
   await emit('ui_prompt_end', { kind: 'confirm' });
   await emit('agent_settled');
   process.env.TMUX_PANE = '%2';
+  process.env.TMUX = '/private/tmux-501/default,123,0';
   await emit('agent_start');
   await emit('message_end', { message: { role: 'assistant', stopReason: 'error' } });
   await emit('agent_settled');
@@ -51,6 +57,10 @@ try {
   assert.equal(records[5].state.stopped._0, 'failure');
   assert.equal(records[7].state.stopped._0, 'unclassified');
   assert.equal(records[0].target.tmuxPaneID, undefined);
+  assert.equal(records[0].target.bundleIdentifier, 'dev.warp.WarpOss');
+  assert.equal(records[0].target.terminalSessionUUID, 'c7598b11de4d4560877a5e3881619aaa');
+  assert.equal(records[0].target.terminalIdentityObserved, true);
+  assert.equal(records[4].target.terminalSessionUUID, undefined, 'tmux inherited UUID must not claim a direct Warp identity');
   assert.equal(records[4].target.tmuxPaneID, '%2');
   assert(!content.includes('PRIVATE'), 'private event bodies persisted');
   assert(records.every(r => r.key.nativeID === 'native-session' && r.target.processID === process.pid));
@@ -116,6 +126,6 @@ try {
   }
   console.log('Pi extension: direct Warp, tmux metadata, retry settlement, UI pause/resume, shutdown, privacy, explicit installer and TUI-safe failure passed');
 } finally {
-  if (oldPane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = oldPane;
+  for (const key of terminalKeys) { if (previousTerminal[key] === undefined) delete process.env[key]; else process.env[key] = previousTerminal[key]; }
   await rm(root, { recursive: true, force: true });
 }

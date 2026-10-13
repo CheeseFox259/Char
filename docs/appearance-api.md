@@ -161,6 +161,8 @@ behavior可选字段：
 
 选中形象/切换主题时自动同步运行和安装图标。当前公开发行的ad hoc App在可写安装目录中：保留原Release备份→暂存副本→写ICNS与CFBundleIconFile→重新签名→严格验证→事务替换→注册LaunchServices。默认形象恢复原图标；只有一个安装App。失败时保留原安装并在设置显示原因。更新Release会替换本机图标变体，启动后重新应用选中形象。签名身份变化可能需要重新添加辅助功能授权；Developer ID安装不自动改签名。Finder/Launchpad缓存呈现还需用户实际确认。
 
+同步运行中安装时，旧进程所加载的签名包保留在隐藏事务目录，进程退出后的下一次同步会清理。系统通过运行代码的磁盘来源验证其身份（[Apple Code Signing API](https://developer.apple.com/documentation/security/seccodecopystaticcode(_:_:_:))）；提前删除旧包会让原生文件选择框和辅助功能连接失败。保留包不会启动额外的 Char 进程。
+
 不能用Finder资源叉图标修改signed App；[Apple QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html)说明签名禁止这类扩展属性；本方案修改资源后重签，遵守[Apple TN2206](https://developer.apple.com/library/archive/technotes/tn2206/)的资源封存规则。
 
 资源预算：manifest≤128KiB，包≤64MiB，目录项≤2200，动作引用总数≤2048；PNG≤4MiB，帧32…512，其他PNG32…1024；appIcon及主题图标正方形128/256/512/1024；所有**唯一PNG总像素仍≤16,777,216**。理论裸RGBA上限64MiB，不代表RSS。包仅含引用的PNG、音效、单个JS及manifest；小型Finder .DS_Store元数据忽略，作者导出仍应排除。

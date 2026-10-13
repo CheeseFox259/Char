@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { observation, appendObservation } from './event-writer.mjs';
+import { observation, appendObservation, terminalTarget } from './event-writer.mjs';
 
 const binary = resolve(process.argv[2]);
 const root = mkdtempSync(join(tmpdir(), 'char-event-writer-'));
@@ -20,7 +20,7 @@ try {
       execFileSync(binary,[end === 'pi' ? '--pi' : '--deepseek'],{input:JSON.stringify(payload),env:{...process.env,CHAR_HOOK_EVENTS:file}});
       const target = end === 'pi' ? {bundleIdentifier:'dev.warp.Warp-Stable',tmuxPaneID:'%1',processID:123,sourcePath:'/fixture/session'}
         : {bundleIdentifier:'com.deepseek.dsh'};
-      const actual=observation(end,'parity',target,time,kind), expected=JSON.parse(readFileSync(file,'utf8'));
+      const actual=observation(end,'parity',end === 'pi' ? terminalTarget(target) : target,time,kind), expected=JSON.parse(readFileSync(file,'utf8'));
       assert(Math.abs(actual.timestamp-expected.timestamp)<0.000001, 'Timestamp changed beyond floating point rounding');
       actual.timestamp=expected.timestamp; assert.deepEqual(actual,expected);
     }

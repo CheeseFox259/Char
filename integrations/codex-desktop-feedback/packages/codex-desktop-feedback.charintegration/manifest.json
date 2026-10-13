@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 3,
+  "id": "builtin.agent.codexDesktop",
+  "name": "Codex",
+  "bundleIdentifier": "com.openai.codex",
+  "version": "0.6.0",
+  "clientInterface": "desktop",
+  "workEnd": "codexDesktop",
+  "adapter": {
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "protocolVersion": 1,
+    "capabilities": [
+      "monitor",
+      "feedback"
+    ],
+    "configuration": {}
+  }
+}

@@ -40,8 +40,10 @@ public struct AttentionSnapshot: Equatable, Sendable {
     public var bubbles: [AttentionBubble]
     public var hold: HoldSnapshot?
     public var navigationFeedback: NavigationOutcome?
-    public init(bubbles: [AttentionBubble], hold: HoldSnapshot?, navigationFeedback: NavigationOutcome?) {
+    public var inlineWindow: InlineFeedbackWindow?
+    public init(bubbles: [AttentionBubble], hold: HoldSnapshot?, navigationFeedback: NavigationOutcome?, inlineWindow: InlineFeedbackWindow? = nil) {
         self.bubbles = bubbles; self.hold = hold; self.navigationFeedback = navigationFeedback
+        self.inlineWindow = inlineWindow
     }
 }
 
@@ -61,10 +63,12 @@ public final class AttentionRouter {
     private var sessions: [SessionKey: Session] = [:]
     private var items: [SessionKey: AttentionItem] = [:]
     private var focus = FocusContext()
+    private var focusVerifiedAt = Date.distantPast
     private var hold: HoldSnapshot?
     private var navigationFeedback: NavigationOutcome?
     private var feedback = AttentionFeedback()
     private var effects: [AttentionEffect] = []
+    private var inlineFeedback = InlineFeedbackLifecycle()
 
     public init(startedAt: Date = Date(), settings: CharSettings = CharSettings()) {
         self.startedAt = startedAt; self.now = startedAt; self.settings = settings.normalized()
@@ -83,11 +87,12 @@ public final class AttentionRouter {
             return queue.isEmpty && running == 0 && pending == 0 ? nil
                 : AttentionBubble(workEnd: end, items: queue, runningCount: running, pendingCount: pending)
         }
-        return AttentionSnapshot(bubbles: bubbles, hold: hold, navigationFeedback: navigationFeedback)
+        return AttentionSnapshot(bubbles: bubbles, hold: hold, navigationFeedback: navigationFeedback, inlineWindow: inlineFeedback.window)
     }
 
     public func updateSettings(_ settings: CharSettings) {
         self.settings = settings.normalized()
+        if !settings.inlineFeedbackEnabled { inlineFeedback.close() }
         if settings.originPolicy == .disabled || (!settings.applicationOrigins && hold?.anchor.accuracy == .application) { endHold() }
         if !self.settings.soundEnabled {
             feedback.mutePending()
@@ -101,6 +106,7 @@ public final class AttentionRouter {
 
     /// Forget a removed adapter, including its pending notification batch.
     public func remove(workEnd: WorkEnd) {
+        inlineFeedback.remove(workEnd: workEnd)
         for key in Array(sessions.keys) where key.workEnd == workEnd {
             sessions.removeValue(forKey: key)
             removeItem(key)
@@ -117,11 +123,19 @@ public final class AttentionRouter {
         let ordered = events.enumerated().sorted {
             $0.element.timestamp == $1.element.timestamp ? $0.offset < $1.offset : $0.element.timestamp < $1.element.timestamp
         }
-        for (_, event) in ordered {
+        for (_, observed) in ordered {
+            var event = observed
             guard !event.isChild, event.timestamp >= startedAt else { continue }
             let old = sessions[event.key]
             if let old, event.timestamp < old.event.timestamp || event == old.event { continue }
+            if old?.event.state != .closed, event.target.terminalIdentityObserved != true, event.target.terminalSessionUUID == nil, event.target.tmuxPaneID == nil,
+               let previous = old?.event.target, let uuid = previous.terminalSessionUUID {
+                event.target.terminalSessionUUID = uuid
+                event.target.bundleIdentifier = previous.bundleIdentifier
+            }
+            if event.intervention == .userInput { removeItem(event.key) }
             if event.state == .closed {
+                inlineFeedback.forget(key: event.key)
                 // Keep the closing timestamp so a late poll cannot resurrect an obsolete stop.
                 sessions[event.key] = Session(event: event, stoppedAt: nil, acknowledged: true)
                 if var item = items[event.key] {
@@ -133,13 +147,24 @@ public final class AttentionRouter {
             var session = old ?? Session(event: event)
             switch event.state {
             case .running:
+                inlineFeedback.invalidate(key: event.key)
                 session.stoppedAt = nil; session.acknowledged = false; session.hasObservedRunning = true
                 if var item = items[event.key] {
                     item.isPast = true; item.target = event.target
                     items[event.key] = item
                 }
             case let .stopped(reason):
+                if reason == .turnEnded || reason == .failure {
+                    inlineFeedback.invalidate(key: event.key)
+                    // Answer acknowledgement belongs to the pending request. A
+                    // subsequent terminal message still needs to be read, even
+                    // when no intermediate running snapshot was delivered.
+                    if old?.event.state == .stopped(.question) || old?.event.state == .stopped(.approval) {
+                        session.acknowledged = false
+                    }
+                }
                 if session.stoppedAt == nil {
+                    inlineFeedback.invalidate(key: event.key)
                     session.stoppedAt = event.timestamp
                     session.acknowledged = false
                 }
@@ -152,7 +177,7 @@ public final class AttentionRouter {
                         items[event.key] = item
                     }
                 }
-                if focus.exactSession == event.key {
+                if focus.exactSession == event.key, event.timestamp <= focusVerifiedAt {
                     session.acknowledged = true
                     removeItem(event.key)
                 }
@@ -175,19 +200,22 @@ public final class AttentionRouter {
             guard var session = sessions[key], case let .stopped(reason) = session.event.state,
                   !session.acknowledged, (items[key] == nil || items[key]?.isPast == true), let stoppedAt = session.stoppedAt,
                   stoppedAt <= now, now.timeIntervalSince(stoppedAt) >= settings.filterSeconds else { continue }
-            if focus.exactSession == key {
+            if focus.exactSession == key, stoppedAt <= focusVerifiedAt {
                 session.acknowledged = true; sessions[key] = session
                 continue
             }
             items[key] = AttentionItem(key: key, target: session.event.target, reason: reason, stoppedAt: stoppedAt)
         }
-        effects += feedback.advance(items: Array(items.values), at: now, soundEnabled: settings.soundEnabled)
+        let paused = Set(inlineFeedback.window.map { [$0.request.occurrence] } ?? [])
+        effects += feedback.advance(items: Array(items.values), at: now, soundEnabled: settings.soundEnabled, paused: paused)
         for key in Array(items.keys) {
             var item = items[key]!; item.firstNotifiedAt = feedback.firstNotifiedAt(for: item); items[key] = item
         }
     }
 
     public func updateFocus(_ context: FocusContext, at date: Date) {
+        guard date >= now else { return }
+        focusVerifiedAt = date
         // Account for grace under the old app focus, but suppress alerts for the newly verified session.
         focus.exactSession = context.exactSession
         if let key = context.exactSession { removeItem(key) }
@@ -204,11 +232,89 @@ public final class AttentionRouter {
         snapshot.bubbles.first { $0.workEnd == workEnd }?.head
     }
 
+    public func receiveFeedback(_ request: InlineFeedbackRequest) { inlineFeedback.receive(request) }
+    public func openFeedback(for key: SessionKey) -> InlineFeedbackRequest? {
+        guard settings.inlineFeedbackEnabled, let item = items[key], !item.isPast,
+              item.reason == .approval || item.reason == .question else { return nil }
+        guard let request = inlineFeedback.open(for: item.occurrence) else { return nil }
+        guard (request.kind == .approval) == (item.reason == .approval) else { _ = inlineFeedback.fail(request); return nil }
+        return request
+    }
+    public func closeFeedback() { inlineFeedback.close() }
+    public func failFeedback(_ request: InlineFeedbackRequest, recovered: Bool = false) {
+        guard inlineFeedback.fail(request), recovered,
+              items[request.occurrence.key]?.reason == (request.kind == .approval ? .approval : .question) else { return }
+        recoverFeedback(request.occurrence)
+    }
+    private func recoverFeedback(_ occurrence: AttentionOccurrence) {
+        guard items[occurrence.key]?.occurrence == occurrence,
+              sessions[occurrence.key]?.stoppedAt == nil || sessions[occurrence.key]?.stoppedAt == occurrence.stoppedAt else { return }
+        if var item = items[occurrence.key] { item.isPast = true; items[occurrence.key] = item }
+        if var session = sessions[occurrence.key] { session.acknowledged = true; sessions[occurrence.key] = session }
+    }
+    public func submitFeedback(_ answers: [String: FeedbackResponse]) -> FeedbackSubmission? { inlineFeedback.submit(answers) }
+    public func completeFeedback(_ submission: FeedbackSubmission, result: FeedbackResult) {
+        let continueQueue = inlineFeedback.window?.request == submission.request
+        guard let completed = inlineFeedback.complete(submission, result: result) else { return }
+        defer {
+            if completed == .accepted && continueQueue && settings.inlineFeedbackEnabled {
+                for item in items.values.filter({ $0.key.workEnd == submission.request.occurrence.key.workEnd && !$0.isPast }).sorted(by: Self.precedes) {
+                    if openFeedback(for: item.key) != nil { break }
+                }
+            }
+        }
+        let occurrence = submission.request.occurrence
+        guard items[occurrence.key]?.occurrence == occurrence,
+              items[occurrence.key]?.reason == (submission.request.kind == .approval ? .approval : .question),
+              sessions[occurrence.key]?.stoppedAt == nil || sessions[occurrence.key]?.stoppedAt == occurrence.stoppedAt else { return }
+        if completed == .canceled || completed == .expired {
+            recoverFeedback(occurrence)
+        }
+        guard completed == .accepted || completed == .externallyAnswered else { return }
+        if var session = sessions[occurrence.key] { session.acknowledged = true; sessions[occurrence.key] = session }
+        removeItem(occurrence.key)
+    }
+    public func invalidateFeedbackInstances(_ instances: [String: String]) { inlineFeedback.invalidateInstances(instances) }
+
+    public func visitCandidates(for workEnd: WorkEnd) -> [SessionVisit] {
+        sessions.keys.filter { $0.workEnd == workEnd }.compactMap { key -> SessionVisit? in
+            guard let session = sessions[key], session.event.state != .closed,
+                  session.event.state == .running || (session.hasObservedRunning && !session.acknowledged && items[key] == nil) else { return nil }
+            return visitRequest(for: key)
+        }.sorted { $0.key.nativeID < $1.key.nativeID }
+    }
+
+    public func visitRequest(for key: SessionKey) -> SessionVisit? {
+        guard let session = sessions[key], session.event.state != .closed else { return nil }
+        guard items[key] != nil || session.event.state == .running || (session.hasObservedRunning && !session.acknowledged) else { return nil }
+        return SessionVisit(key: key, target: session.event.target, occurrence: items[key]?.occurrence, observedAt: session.event.timestamp, state: session.event.state)
+    }
+
+    public func defaultVisit(for workEnd: WorkEnd) -> SessionVisit? {
+        if let item = nextVisit(for: workEnd) {
+            // Retained records for a closed session still offer an application fallback.
+            return SessionVisit(key: item.key, target: item.target, occurrence: item.occurrence,
+                                observedAt: sessions[item.key]?.event.timestamp ?? item.stoppedAt)
+        }
+        let candidates = visitCandidates(for: workEnd)
+        return candidates.count == 1 ? candidates.first : nil
+    }
+
     /// `sourceAnchor` is captured before activation; only a successful app switch starts Hold.
     /// Application anchors bind the captured foreground app to its still-live PID.
     public func completeVisit(key: SessionKey, outcome: NavigationOutcome, sourceAnchor: ReturnAnchor?, at date: Date) {
+        guard let item = items[key] else {
+            guard let selected = visitRequest(for: key) else { return }
+            completeVisit(selected, outcome: outcome, sourceAnchor: sourceAnchor, at: date); return
+        }
+        completeVisit(SessionVisit(key: key, target: item.target, occurrence: item.occurrence,
+                                   observedAt: sessions[key]?.event.timestamp ?? item.stoppedAt),
+                      outcome: outcome, sourceAnchor: sourceAnchor, at: date)
+    }
+
+    public func completeVisit(_ selected: SessionVisit, outcome: NavigationOutcome, sourceAnchor: ReturnAnchor?, at date: Date) {
         advance(to: date)
-        guard items[key] != nil else { return }
+        let key = selected.key
         navigationFeedback = outcome
         if outcome == .unavailable { return }
         if settings.originPolicy != .disabled, hold == nil || settings.originPolicy == .latest, let anchor = sourceAnchor,
@@ -217,10 +323,14 @@ public final class AttentionRouter {
         }
         // The click acknowledges this attention record even when only the owning
         // application can be activated. Precision remains in navigationFeedback.
-        if var session = sessions[key] { session.acknowledged = true; sessions[key] = session }
-        removeItem(key)
+        if let occurrence = selected.occurrence, items[key]?.occurrence == occurrence,
+           sessions[key]?.stoppedAt == nil || sessions[key]?.stoppedAt == occurrence.stoppedAt {
+            if var session = sessions[key] { session.acknowledged = true; sessions[key] = session }
+            removeItem(key)
+        }
         // The completed visit proves arrival at the owning Agent application, not an exact session.
-        focus = FocusContext(exactSession: outcome == .exact ? key : nil, isAgent: true)
+        // The next focus observation must independently confirm the keyboard target.
+        focus = FocusContext(isAgent: true)
     }
 
     public func ignoreNext(for workEnd: WorkEnd) {
@@ -250,6 +360,7 @@ public final class AttentionRouter {
         return effects.compactMap { effect in
             let valid = effect.notices.filter { notice in
                 guard let item = items[notice.occurrence.key] else { return false }
+                if inlineFeedback.window?.request.occurrence == notice.occurrence { return false }
                 return !item.isPast && item.occurrence == notice.occurrence && item.reason == notice.reason
             }
             guard case let .notify(group, _) = effect, !valid.isEmpty else { return nil }
@@ -259,6 +370,7 @@ public final class AttentionRouter {
 
     private func removeItem(_ key: SessionKey) {
         items.removeValue(forKey: key)
+        inlineFeedback.forget(key: key)
     }
     private func expireHoldIfNeeded() {
         if let hold, hold.elapsedGraceSeconds >= settings.graceSeconds, !focus.isAgent { endHold() }

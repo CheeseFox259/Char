@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ClientInterface: String, Codable, Sendable { case cli, desktop, application }
-public enum PluginCapability: String, Codable, CaseIterable, Sendable { case monitor, visit, origin, lifecycle }
+public enum PluginCapability: String, Codable, CaseIterable, Sendable { case monitor, visit, origin, lifecycle, feedback, intervention, sessionFocus }
 public struct AdapterDescriptor: Codable, Equatable, Sendable {
     public enum Runtime: String, Codable, Sendable { case node, python3, executable }
     public var runtime: Runtime

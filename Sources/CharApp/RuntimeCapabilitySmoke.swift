@@ -6,6 +6,15 @@ import CharPlatform
 extension CompanionRuntime {
     func runCapabilitySmoke() async throws {
         guard demo, let store = pluginStore, let host = capabilityHost else { throw AdapterFailure.unavailable("Fixture host missing") }
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            guard let codex = store.entries.first(where: { $0.id == "builtin.agent.codexDesktop" }),
+                  codex.isBuiltIn, codex.enabled, codex.plugin.version == "0.6.0",
+                  codex.plugin.adapter?.capabilities == [.monitor, .feedback],
+                  codex.packageURL?.path.hasPrefix(Bundle.main.bundleURL.path) == true else {
+                throw AdapterFailure.unavailable("Bundled default Codex plugin missing from runtime catalog")
+            }
+            print("Bundled Codex default: fresh runtime catalog, canonical identity and app-owned package passed")
+        }
         let directory = self.store.fileURL.deletingLastPathComponent().appendingPathComponent("independent.charintegration")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         let end = WorkEnd(rawValue:"fixture.independent.desktop")!
@@ -56,7 +65,7 @@ extension CompanionRuntime {
         }
         guard let item = router.nextVisit(for:end) else { throw AdapterFailure.unavailable("Fixture attention missing") }
         let target = item.target
-        let outcome = await visitCapability(end,target:target)
+        let outcome = await visitCapability(end,nativeID:router.nextVisit(for: end)?.key.nativeID ?? "fixture",target:target)
         try require(outcome == .exact,"Custom visit failed")
         let source = ForegroundSnapshot(bundleIdentifier:manifest.bundleIdentifier,processID:12345)
         guard let anchor = await captureCapabilityOrigin(from:source) else { throw AdapterFailure.unavailable("Custom capture failed") }

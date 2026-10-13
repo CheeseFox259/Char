@@ -9,10 +9,11 @@ public struct KimiHookRecord: Codable {
     public let phase: String
     public let turnID: Int?
     public let approvalID: String?
+    public var target: SessionTarget?
 }
 
 public enum NewAgentHooks {
-    public static func kimi(_ data: Data, timestamp: Date = Date()) -> KimiHookRecord? {
+    public static func kimi(_ data: Data, timestamp: Date = Date(), environment: [String: String] = ProcessInfo.processInfo.environment) -> KimiHookRecord? {
         guard let record = object(data), let id = record["session_id"] as? String, !id.isEmpty,
               let kind = record["hook_event_name"] as? String else { return nil }
         let workEnd: WorkEnd
@@ -33,8 +34,12 @@ public enum NewAgentHooks {
             approvalID = approval
         default: return nil
         }
+        let terminalEvent = workEnd == .kimiCLI ? ObservationClassifier.withTerminalIdentity(
+            ObservationEvent(key: SessionKey(workEnd: workEnd, nativeID: id),
+                target: SessionTarget(bundleIdentifier: "dev.warp.Warp-Stable"), timestamp: timestamp, state: .running),
+            environment: environment) : nil
         return KimiHookRecord(schema: "char.kimi-hook.v1", sessionID: id, workEnd: workEnd,
-                              timestamp: timestamp, phase: kind, turnID: turnID, approvalID: approvalID)
+                              timestamp: timestamp, phase: kind, turnID: turnID, approvalID: approvalID, target: terminalEvent?.target)
     }
 
     public static func deepseek(_ data: Data) -> ObservationEvent? {
