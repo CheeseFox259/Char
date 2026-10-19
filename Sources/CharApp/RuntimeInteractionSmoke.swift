@@ -40,10 +40,11 @@ extension CompanionRuntime {
         try Data(contentsOf: source).write(to: directory.appendingPathComponent("adapter.py"))
         let end = WorkEnd.codexDesktop
         let kind = FeedbackKind(rawValue: ProcessInfo.processInfo.environment["CHAR_FEEDBACK_KIND"] ?? "approval") ?? .approval
+        let supplement = ProcessInfo.processInfo.environment["CHAR_FEEDBACK_SUPPLEMENT"] == "true"
         let oversized = CommandLine.arguments.contains("--interaction-overflow-smoke")
         let manifest = IntegrationPlugin(schemaVersion: 3, id: "builtin.agent.codexDesktop", name: "Development feedback", workEnd: end,
             bundleIdentifier: "org.char.development", version: "1", clientInterface: .desktop,
-            adapter: AdapterDescriptor(runtime: .python3, entrypoint: "adapter.py", capabilities: [.monitor, .visit, .feedback], configuration: ["kind": kind.rawValue, "verifySmokeAnswers": "true", "oversized": oversized ? "true" : "false"]))
+            adapter: AdapterDescriptor(runtime: .python3, entrypoint: "adapter.py", capabilities: [.monitor, .visit, .feedback], configuration: ["kind": kind.rawValue, "verifySmokeAnswers": "true", "oversized": oversized ? "true" : "false", "supplement": supplement ? "true" : "false"]))
         try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent("manifest.json"))
         _ = try catalog.importPackage(at: directory, replacingExisting: true); reloadPlugins()
         for _ in 0..<30 {
@@ -55,6 +56,7 @@ extension CompanionRuntime {
         for request in host.drainFeedbackRequests() { router.receiveFeedback(request) }
         publish()
         guard let bubble = panel.surface.buttons.first(where: { $0.renderedWorkEnd == end }) else { throw AdapterFailure.unavailable("Native bubble missing") }
+        let clickBegan = ProcessInfo.processInfo.systemUptime
         bubble.beginBubblePress()
         try require(bubble.finishBubblePress(atSurfacePoint: NSPoint(x: bubble.presentationFrame.midX, y: bubble.presentationFrame.midY)), "Native bubble hit failed")
         if oversized {
@@ -73,6 +75,7 @@ extension CompanionRuntime {
             if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000)
         }
         try require(interactionPanel?.isVisible == true && router.snapshot.inlineWindow != nil && snapshot.hold == nil, "Feedback panel or ownership missing")
+        let firstVisibleMilliseconds = (ProcessInfo.processInfo.systemUptime-clickBegan)*1000
         if kind == .approval, !panel.surface.reducesMotionForDiagnostics, let window = interactionPanel,
            let blur = window.contentView?.subviews.first(where: { $0 is NSVisualEffectView }) {
             try await Task.sleep(nanoseconds: 70_000_000)
@@ -80,7 +83,12 @@ extension CompanionRuntime {
             try require(opacity > 0 && opacity < 1, "Blur did not fade during bubble extension: \(opacity)")
             print("Blur opacity during extension: \(opacity)")
         }
-        try await Task.sleep(nanoseconds: 400_000_000) // The bubble extends before controls fade in.
+        for _ in 0..<100 {
+            if interactionPanel?.contentPresentedForDiagnostics == true { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try require(interactionPanel?.contentPresentedForDiagnostics == true,"Native feedback controls did not finish presenting")
+        print("Magic bubble latency: visible=\(Int(firstVisibleMilliseconds))ms, controls=\(Int((ProcessInfo.processInfo.systemUptime-clickBegan)*1000))ms")
         if let window = interactionPanel {
             let image = window.dataWithPDF(inside: window.contentView?.bounds ?? .zero)
             if let path = ProcessInfo.processInfo.environment["CHAR_INTERACTION_PDF"] { try image.write(to: URL(fileURLWithPath: path)) }
@@ -115,6 +123,11 @@ extension CompanionRuntime {
         try await Task.sleep(nanoseconds: 400_000_000)
         if kind == .shortReply {
             try typeText("Disposable native window test", in: form)
+        } else if supplement {
+            // Typing preserves the initial Alpha choice; changing to Beta
+            // afterwards must preserve the text. The adapter verifies both.
+            try typeText("because calm", in: form)
+            click(form, at: NSPoint(x: 25, y: form.frame.height - 160))
         } else {
             // Approval selects the first option; the questionnaire starts with
             // Alpha selected and adds Beta. Coordinates follow the compact form.
@@ -135,7 +148,7 @@ extension CompanionRuntime {
         guard let runningBubble = panel.surface.buttons.first(where: { $0.renderedWorkEnd == end }) else { throw AdapterFailure.unavailable("Running bubble missing") }
         runningBubble.beginBubblePress()
         try require(runningBubble.finishBubblePress(atSurfacePoint: NSPoint(x: runningBubble.presentationFrame.midX, y: runningBubble.presentationFrame.midY)), "Running bubble hit failed")
-        for _ in 0..<30 { if interactionPanel != nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<30 { if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try require(interactionPanel?.isVisible == true && snapshot.hold == nil && snapshot.inlineWindow == nil, "Multi-running chooser created Hold or feedback")
         if let window = interactionPanel, !panel.surface.reducesMotionForDiagnostics,
            let blur = window.contentView?.subviews.first(where: { $0 is NSVisualEffectView }) {
@@ -158,7 +171,7 @@ extension CompanionRuntime {
         for _ in 0..<30 { if interactionPanel == nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try require(interactionPanel == nil && router.snapshot.hold == nil, "Outside event did not dismiss chooser cleanly")
         visit(end)
-        for _ in 0..<30 { if interactionPanel != nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<30 { if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try await Task.sleep(nanoseconds: 400_000_000)
         if let window = interactionPanel {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -173,7 +186,7 @@ extension CompanionRuntime {
         for _ in 0..<30 { if router.snapshot.hold == nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try require(router.snapshot.hold == nil, "Development running-visit return did not end Hold")
         visit(end)
-        for _ in 0..<30 { if interactionPanel != nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<30 { if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try await Task.sleep(nanoseconds: 400_000_000)
         if let window = interactionPanel {
             for (characters, keyCode) in [("\u{f701}", UInt16(125)), ("\r", UInt16(36))] {
@@ -193,7 +206,7 @@ extension CompanionRuntime {
             target: SessionTarget(bundleIdentifier: "org.char.development", sessionName: "Development session", projectPath: "/disposable/project-\(index)"),
             timestamp: Date(), state: .running) })
         router.advance(to: Date()); publish(); visit(end)
-        for _ in 0..<30 { if interactionPanel != nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        for _ in 0..<30 { if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000) }
         try await Task.sleep(nanoseconds: 400_000_000)
         if let window = interactionPanel {
             for keyCode in [UInt16(125), 125, 125, 125, 36] {
@@ -221,7 +234,7 @@ extension CompanionRuntime {
                 panel.transition(to: destination, placement: petPlacement, animated: false)
                 try await Task.sleep(nanoseconds: 150_000_000)
                 visit(end)
-                for _ in 0..<30 { if interactionPanel != nil { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+                for _ in 0..<30 { if interactionPanel?.isVisible == true { break }; try await Task.sleep(nanoseconds: 50_000_000) }
                 try await Task.sleep(nanoseconds: 400_000_000)
                 guard let window = interactionPanel, area.contains(window.frame) else {
                     throw AdapterFailure.unavailable("Chooser clipped at an actual display edge: \(String(describing: interactionPanel?.frame)) within \(area)")

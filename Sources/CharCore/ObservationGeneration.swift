@@ -24,5 +24,15 @@ public struct ObservationGeneration: Sendable {
     public func accepts(_ end: WorkEnd, from batch: ObservationGeneration) -> Bool {
         enabled.contains(end) && batch.enabled.contains(end) && generations[end, default: 0] == batch.generations[end, default: 0]
     }
+    public func acceptsPlugin(_ event: ObservationEvent, monitoringStartedAt: Date?) -> Bool {
+        // A provider may emit its snapshot before configure finishes. Its live
+        // instance owns those events; the later local-stream cutoff must not
+        // discard them. Old local batches still use the generation check above.
+        let activation = activatedAt[event.key.workEnd] ?? .distantPast
+        // JavaScript native events serialize milliseconds; allow that rounding
+        // only for a bound live provider, never for an unbound old batch.
+        let cutoff = monitoringStartedAt.map { min(activation, $0.addingTimeInterval(-0.001)) } ?? activation
+        return enabled.contains(event.key.workEnd) && event.timestamp >= cutoff
+    }
     public func isNewer(than configuration: ObservationGeneration) -> Bool { revision > configuration.revision }
 }

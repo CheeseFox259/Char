@@ -4,7 +4,51 @@ import CoreGraphics
 import Foundation
 
 @MainActor public final class WorkspaceRuntime: ApplicationRuntime {
-    public init() {}
+    private var displays: [DisplayGeometry]?
+    private var screenObserver: NSObjectProtocol?
+    public private(set) var displayQueries = 0
+    public private(set) var displayFallbackQueries = 0
+    public init() {
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.displays = nil }
+            }
+    }
+    deinit { if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) } }
+
+    public func foregroundDisplay() -> ForegroundDisplaySnapshot? {
+        guard let identity = foregroundApplication() else { return nil }
+        displayQueries += 1
+        let bounds = DisplayFocusGeometry.windowBounds(axBounds: focusedWindowBounds(processID: identity.processID),
+            processID: identity.processID, windows: displayFallbackWindows())
+        return ForegroundDisplaySnapshot(processID: identity.processID, bounds: bounds,
+            displayID: bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: activeDisplays()) },
+            observedAt: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func activeDisplays() -> [DisplayGeometry] {
+        if let displays { return displays }
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        let geometry = ids.prefix(Int(count)).map { DisplayGeometry(id: $0, bounds: CGDisplayBounds($0)) }
+        displays = geometry
+        return geometry
+    }
+
+    private func displayFallbackWindows() -> [WindowGeometry] {
+        displayFallbackQueries += 1
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.compactMap { window in
+            guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let number = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let dictionary = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
+            return WindowGeometry(processID: pid, number: number, layer: layer, bounds: bounds)
+        }
+    }
 
     public func foregroundApplication() -> ForegroundSnapshot? {
         guard let app = NSWorkspace.shared.frontmostApplication,

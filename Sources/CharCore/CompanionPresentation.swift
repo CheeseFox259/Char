@@ -29,6 +29,11 @@ public struct CompanionPresentation: Sendable {
     private var displayCandidate: (id: String, since: Double)?
     private var displayHoldUntil: Double = 0
     public var isMoving: Bool { movement != nil }
+    public var needsSampling: Bool { movement != nil || feedbackMotion != nil }
+    /// Preserve the original 60Hz exponential response across timer jitter.
+    public static func smoothingResponse(perFrame: Double, elapsed: TimeInterval) -> Double {
+        1 - pow(1 - perFrame, 60 * max(0, elapsed))
+    }
     public var placement: PetPlacement { pose.placement }
     public init() {}
     public mutating func feedback(_ clip: String, duration: Double?, at now: Double) {

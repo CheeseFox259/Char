@@ -18,11 +18,11 @@ try {
   const installer = resolve('integrations/pi/install.py');
   const args = [installer, '--extension-dir', extensionDir, '--hook-binary', capture, '--events-file', stream];
   execFileSync('python3', args);
-  const firstInstall = await readFile(join(extensionDir, 'index.js'), 'utf8');
+  const firstInstall = await readFile(join(extensionDir, 'index.ts'), 'utf8');
   execFileSync('python3', args);
-  assert.equal(await readFile(join(extensionDir, 'index.js'), 'utf8'), firstInstall);
-  assert.equal((await stat(join(extensionDir, 'index.js'))).mode & 0o777, 0o600);
-  const installed = (await import(pathToFileURL(join(extensionDir, 'index.js')))).default;
+  assert.equal(await readFile(join(extensionDir, 'index.ts'), 'utf8'), firstInstall);
+  assert.equal((await stat(join(extensionDir, 'index.ts'))).mode & 0o777, 0o600);
+  const installed = (await import(pathToFileURL(join(extensionDir, 'index.ts')))).default;
   const handlers = new Map();
   installed({ on: (name, handler) => handlers.set(name, handler) });
   const ctx = { sessionManager: { getSessionId: () => 'native-session', getSessionFile: () => '/private/session.jsonl' } };
@@ -52,7 +52,7 @@ try {
   const content = await readFile(stream, 'utf8');
   const records = content.trim().split('\n').map(JSON.parse);
   assert.deepEqual(records.map(r => Object.keys(r.state)[0] === 'stopped' ? 'settled' : Object.keys(r.state)[0]), ['running', 'settled', 'running', 'settled', 'running', 'settled', 'running', 'settled', 'closed']);
-  assert.equal(records[1].state.stopped._0, 'question');
+  assert.equal(records[1].state.stopped._0, 'approval');
   assert.equal(records[3].state.stopped._0, 'turnEnded');
   assert.equal(records[5].state.stopped._0, 'failure');
   assert.equal(records[7].state.stopped._0, 'unclassified');
@@ -107,7 +107,7 @@ try {
     const { loadExtensions } = await import(pathToFileURL(join(base, 'dist/core/extensions/loader.js')));
     const { ExtensionRunner } = await import(pathToFileURL(join(base, 'dist/core/extensions/runner.js')));
     const { SessionManager } = await import(pathToFileURL(join(base, 'dist/core/session-manager.js')));
-    const loaded = await loadExtensions([join(extensionDir, 'index.js')], root);
+    const loaded = await loadExtensions([join(extensionDir, 'index.ts')], root);
     assert.equal(loaded.errors.length, 0, JSON.stringify(loaded.errors));
     const manager = SessionManager.inMemory(root);
     const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, root, manager, {});

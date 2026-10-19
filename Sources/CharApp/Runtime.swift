@@ -84,7 +84,6 @@ actor ObservationWorker {
     var loadedAppearanceID: String?
     var appearanceScript: AppearanceScriptHost?
     var appearanceGeneration = 0
-    var appearancePoseCache: [String:PetSkinPose] = [:]
     var appearanceApplyingActions = false
     let audio = CompanionAudio()
     var appearanceEventRevision = 0
@@ -126,6 +125,8 @@ actor ObservationWorker {
     private var fixtureHotKey: FixtureHomeHotKeyService?
     private var timer: Timer?
     private var polling = false
+    private var tickRequested = false
+    private var tickScheduled = false
     private var displayTimer: Timer?
     private var statusBar: StatusBarController?
     var appearanceMenuBarIcon: NSImage? { statusBar?.iconImage }
@@ -134,11 +135,16 @@ actor ObservationWorker {
     private var retainedAnchor: ReturnAnchor?
     private(set) var sourceBadgeAnchor: ReturnAnchor?
     private(set) var sourceBadgeOpacity: CGFloat = 0
+    func setPerformanceBadge(_ opacity: CGFloat?) {
+        guard demo else { return }
+        if let opacity { if sourceBadgeAnchor == nil { sourceBadgeAnchor = fixtureAnchor() }; sourceBadgeOpacity = opacity }
+        else { sourceBadgeAnchor = nil; sourceBadgeOpacity = 0 }
+    }
     private var badgeFadeTimer: Timer?
     private var badgeFadeGeneration = 0
     var panel: CompanionPanel!
     var interactionPanel: CompanionInteractionPanel?
-    var interactionSource: ReturnAnchor?
+    var interactionSourceTask: Task<ReturnAnchor?, Never>?
     var interactionIsFeedback = false
     var settingsWindow: NSWindow?
     private var currentDisplay: String?
@@ -147,6 +153,7 @@ actor ObservationWorker {
     private var demoSoundCount = 0
 
     override init() {
+        PerformanceWork.stage("init.begin")
         smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke") || CommandLine.arguments.contains("--interaction-smoke")
         demo = smoke || CommandLine.arguments.contains("--demo")
         let preview = Bundle.main.object(forInfoDictionaryKey: "CharAppearancePreview") as? Bool == true
@@ -157,11 +164,14 @@ actor ObservationWorker {
         companionPreferencesURL = directory.appendingPathComponent("companion.json")
         pluginStore = try? IntegrationPluginStore(directory: directory.appendingPathComponent("integrations"),
             bundledPackages: (Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : nil).map {
-                [$0.appendingPathComponent("Integrations/codex-desktop-feedback.charintegration")]
+                [$0.appendingPathComponent("Integrations/codex-desktop-feedback.charintegration"),
+                 $0.appendingPathComponent("Integrations/pi.charintegration")]
             } ?? [])
+        PerformanceWork.stage("init.plugins")
         let uiImages = DecodedImageCache(budget:2*1024*1024)
         interfaceImages = uiImages
         skinStore = try? PetSkinStore(directory: directory.appendingPathComponent("skins"),interfaceImages:uiImages)
+        PerformanceWork.stage("init.skins")
         let loaded: CharSettings
         let loadMessage: String
         do { loaded = try store.load(); loadMessage = "" }
@@ -175,6 +185,7 @@ actor ObservationWorker {
         login = demo ? nil : LoginItemController()
         worker = demo ? nil : ObservationWorker()
         super.init()
+        PerformanceWork.stage("init.services")
         if smoke {
             let service = FixtureHomeHotKeyService()
             fixtureHotKey = service
@@ -191,20 +202,23 @@ actor ObservationWorker {
            let saved = try? JSONDecoder().decode(CompanionPreferences.self, from: data) {
             companionPreferences = saved; petPlacement = saved.placement; petSize = saved.petSize; bubbleDistance = saved.bubbleDistance
         }
-
+        PerformanceWork.stage("init.complete")
     }
 
     func start() {
+        PerformanceWork.stage("start.begin")
         installMemoryPressureHandling()
         performanceMonitor.targets = { [weak self] in self?.performanceTargets() ?? [] }
         prepareDocumentationDemo()
         initializeCapabilityHost()
+        PerformanceWork.stage("start.capabilities")
         panel = CompanionPanel(runtime: self)
         refreshSkins()
         place(on: NSScreen.main ?? NSScreen.screens.first, animated: false)
         panel.orderFrontRegardless()
         statusBar = StatusBarController(runtime: self)
         installDesktopTracking()
+        PerformanceWork.stage("start.windows")
         if demo {
             if CommandLine.arguments.contains("--documentation-demo") { injectDocumentationFixtures() }
             else { injectFixtures() }
@@ -226,8 +240,9 @@ actor ObservationWorker {
         Task {
             await worker?.configure(initialConfiguration)
             await worker?.start()
+            PerformanceWork.stage("start.observation-baseline")
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                Task { @MainActor in await self?.tick() }
+                MainActor.assumeIsolated { self?.scheduleObservationTick() }
             }
         }
         if smoke {
@@ -258,11 +273,22 @@ actor ObservationWorker {
         publish()
     }
 
+    func scheduleObservationTick() {
+        tickRequested = true
+        guard !tickScheduled, !polling, !busy else { return }
+        tickScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.tickScheduled = false
+            await self.tick()
+        }
+    }
     private func tick() async {
         reloadPlugins()
         guard !polling, !busy else { return }
         polling = true
-        defer { polling = false }
+        tickRequested = false
+        defer { polling = false; if tickRequested { scheduleObservationTick() } }
         let batch = await worker?.poll()
         let drainedPluginEvents = capabilityHost?.drainEvents() ?? []
         refreshCapabilityHealth()
@@ -271,16 +297,17 @@ actor ObservationWorker {
             $0.plugin.workEnd.map { !externallyMonitoredWorkEnds.contains($0) } == true
         }) { configureCapabilityHost() }
         let events = batch.map { batch in batch.events.filter { observationGeneration.accepts($0.key.workEnd, from: batch.configuration) } } ?? []
-        let pluginEvents = drainedPluginEvents.filter { enabledWorkEnds.contains($0.key.workEnd) && $0.timestamp >= (observationGeneration.activatedAt[$0.key.workEnd] ?? .distantPast) }
+        let monitorStarts = capabilityHost?.monitoringStartedAt ?? [:]
+        let pluginEvents = drainedPluginEvents.filter { observationGeneration.acceptsPlugin($0, monitoringStartedAt: monitorStarts[$0.key.workEnd]) }
         router.ingest((events + pluginEvents).sorted { $0.timestamp < $1.timestamp }) // A complete sleep/wake batch precedes any focus or time advancement.
         if let host = capabilityHost {
             router.invalidateFeedbackInstances(host.interactionInstances)
             for request in host.drainFeedbackRequests() where enabledWorkEnds.contains(request.occurrence.key.workEnd) { router.receiveFeedback(request) }
         }
         refreshCapabilityHealth()
-        if batch?.hasPendingData == true {
+        if batch?.hasPendingData == true || capabilityHost?.hasPendingData == true {
             // Preserve complete wake-batch semantics without holding the UI executor.
-            Task { @MainActor [weak self] in await Task.yield(); await self?.tick() }
+            tickRequested = true
             return
         }
         if let window = router.snapshot.inlineWindow, !window.submitting {
@@ -316,49 +343,47 @@ actor ObservationWorker {
         }
         let candidates = router.visitCandidates(for: workEnd)
         guard candidates.count > 1 else { return }
-        busy = true
-        Task {
-            closeInteraction()
-            interactionSource = await captureVisitSource()
-            let choices = router.visitCandidates(for: workEnd)
-            guard choices.count > 1, router.nextVisit(for: workEnd) == nil else {
-                discardInteractionSource(); busy = false; visit(workEnd); return
-            }
-            let names = Dictionary(grouping: choices, by: \.name)
-            let content = SessionChoicesView(choices: choices, label: { choice in
-                let peers = names[choice.name, default: []]
-                guard peers.count > 1 else { return choice.name }
-                var length = 8
-                let maximum = peers.map { $0.key.nativeID.count }.max() ?? length
-                while length < maximum && peers.contains(where: { $0.key != choice.key && $0.key.nativeID.prefix(length) == choice.key.nativeID.prefix(length) }) { length += 1 }
-                let id = String(choice.key.nativeID.prefix(length))
-                return choice.target.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? choice.name + " · " + id : id
-            }, state: { choice in
-                choice.state == .running ? self.localized("运行中", "Running") : self.localized("等待确认", "Confirming")
-            }, select: { [weak self] choice in self?.performVisit(choice, usingPanelSource: true) }, layoutChanged: { [weak self] in
-                DispatchQueue.main.async { [weak self] in self?.interactionPanel?.fitContent() }
-            })
-            showInteraction(content: content, workEnd: workEnd, width: 340, height: 320)
-            busy = false
+        closeInteraction()
+        interactionSourceTask = beginVisitSourceCapture()
+        let choices = router.visitCandidates(for: workEnd)
+        guard choices.count > 1, router.nextVisit(for: workEnd) == nil else {
+            discardInteractionSource(); visit(workEnd); return
         }
+        let names = Dictionary(grouping: choices, by: \.name)
+        let content = SessionChoicesView(choices: choices, label: { choice in
+            let peers = names[choice.name, default: []]
+            guard peers.count > 1 else { return choice.name }
+            var length = 8
+            let maximum = peers.map { $0.key.nativeID.count }.max() ?? length
+            while length < maximum && peers.contains(where: { $0.key != choice.key && $0.key.nativeID.prefix(length) == choice.key.nativeID.prefix(length) }) { length += 1 }
+            let id = String(choice.key.nativeID.prefix(length))
+            return choice.target.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? choice.name + " · " + id : id
+        }, state: { choice in
+            choice.state == .running ? self.localized("运行中", "Running") : self.localized("等待确认", "Confirming")
+        }, select: { [weak self] choice in self?.performVisit(choice, usingPanelSource: true) }, layoutChanged: { [weak self] in
+            DispatchQueue.main.async { [weak self] in self?.interactionPanel?.fitContent() }
+        })
+        showInteraction(content: content, workEnd: workEnd, width: 340, height: 320)
     }
 
-    func captureVisitSource() async -> ReturnAnchor? {
-        guard effectiveOriginPolicy != .disabled, router.snapshot.hold == nil || effectiveOriginPolicy == .latest else { return nil }
-        return demo ? fixtureAnchor() : await captureOrigin()
+    func beginVisitSourceCapture() -> Task<ReturnAnchor?, Never> {
+        guard effectiveOriginPolicy != .disabled, router.snapshot.hold == nil || effectiveOriginPolicy == .latest else { return Task { nil } }
+        if demo { let anchor = fixtureAnchor(); return Task { anchor } }
+        return beginOriginCapture()
     }
+    func captureVisitSource() async -> ReturnAnchor? { await beginVisitSourceCapture().value }
 
     func performVisit(_ selected: SessionVisit, usingPanelSource: Bool = false) {
         guard !busy else { return }
         guard router.visitRequest(for: selected.key) != nil || (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
             closeInteraction(); return
         }
-        let panelSource = usingPanelSource ? interactionSource : nil
-        if usingPanelSource { interactionSource = nil }
+        let panelSource = usingPanelSource ? interactionSourceTask : nil
+        if usingPanelSource { interactionSourceTask = nil }
         closeInteraction()
         busy = true
         Task {
-            let source = usingPanelSource ? panelSource : await captureVisitSource()
+            let source = usingPanelSource ? await panelSource?.value : await captureVisitSource()
             guard router.visitRequest(for: selected.key) != nil ||
                   (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
                 if let source { releaseOrigin(source) }; busy = false; publish(); return
@@ -596,6 +621,7 @@ actor ObservationWorker {
         let source = DispatchSource.makeMemoryPressureSource(eventMask:[.warning,.critical],queue:.main)
         source.setEventHandler { [weak self] in
             self?.skinStore?.releaseImageCache(); self?.interfaceImages.removeAll()
+            self?.panel?.surface.pet.releasePetArtworkCache()
         }
         source.resume(); memoryPressure = source
     }
@@ -623,7 +649,7 @@ actor ObservationWorker {
     private func trackFocusedDisplay() {
         // With one screen there can be no migration, so avoid repeated AX/CG window queries.
         guard appearanceBehavior?.followFocus != false, NSScreen.screens.count > 1, let currentDisplay else { return }
-        let proposed = platform?.foreground()?.displayID.map { String($0) }
+        let proposed = platform?.foregroundDisplay()?.displayID.map { String($0) }
         guard let selected = panel.surface.selectFocusedDisplay(proposed,current:currentDisplay),
               let screen = NSScreen.screens.first(where: { displayKey($0) == selected }) else { return }
         place(on: screen, animated: true)

@@ -31,6 +31,7 @@ extension CompanionRuntime {
             }
             nativeRuntimeURL = environment["CHAR_NATIVE_ROOT"].map { URL(fileURLWithPath: $0) }
             capabilityHost = CapabilityHost(environment: environment)
+            capabilityHost?.onDataAvailable = { [weak self] in self?.scheduleObservationTick() }
             configureCapabilityHost()
         } catch { setupSection = "plugins"; setupMessage = localized("插件宿主无法初始化：\(error)", "Could not initialize plugin host: \(error)") }
     }
@@ -88,11 +89,22 @@ extension CompanionRuntime {
             busy = false
         }
     }
-    func captureOrigin() async -> ReturnAnchor? {
-        guard effectiveOriginPolicy != .disabled else { return nil }
-        if let source = WorkspaceRuntime().foregroundApplication(), let anchor = await captureCapabilityOrigin(from: source) { return anchor }
-        let anchor = platform?.captureSource()
-        return anchor?.accuracy == .application && !settings.applicationOrigins ? nil : anchor
+    // Snapshot the source before a key panel opens. Capability capture can
+    // finish later; its fallback must never capture the newly opened panel.
+    func beginOriginCapture() -> Task<ReturnAnchor?, Never> {
+        let source = WorkspaceRuntime().foregroundApplication()
+        let captured = platform?.captureSource()
+        let fallback: ReturnAnchor?
+        if let captured, captured.accuracy == .application, !settings.applicationOrigins {
+            releaseOrigin(captured); fallback = nil
+        } else { fallback = captured }
+        return Task {
+            if let source, let anchor = await captureCapabilityOrigin(from: source) {
+                if let fallback { releaseOrigin(fallback) }
+                return anchor
+            }
+            return fallback
+        }
     }
     func captureCapabilityOrigin(from source: ForegroundSnapshot) async -> ReturnAnchor? {
         guard source.bundleIdentifier != Bundle.main.bundleIdentifier,

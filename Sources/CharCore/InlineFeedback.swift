@@ -14,12 +14,23 @@ public struct FeedbackQuestion: Equatable, Codable, Sendable {
     public let multiple: Bool
     public let required: Bool
     public let allowsText: Bool
+    public let allowsSupplement: Bool
     public let defaults: [String]
     public init(id: String, prompt: String, options: [FeedbackOption] = [], multiple: Bool = false,
-                required: Bool = true, allowsText: Bool = false, defaults: [String] = []) {
+                required: Bool = true, allowsText: Bool = false, allowsSupplement: Bool = false, defaults: [String] = []) {
         self.id = id; self.prompt = prompt; self.options = options; self.multiple = multiple
-        self.required = required; self.allowsText = allowsText; self.defaults = defaults
+        self.required = required; self.allowsText = allowsText; self.allowsSupplement = allowsSupplement; self.defaults = defaults
     }
+    private enum CodingKeys: String, CodingKey { case id, prompt, options, multiple, required, allowsText, allowsSupplement, defaults }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(String.self, forKey: .id), prompt: try values.decode(String.self, forKey: .prompt),
+                  options: try values.decode([FeedbackOption].self, forKey: .options), multiple: try values.decode(Bool.self, forKey: .multiple),
+                  required: try values.decode(Bool.self, forKey: .required), allowsText: try values.decode(Bool.self, forKey: .allowsText),
+                  allowsSupplement: try values.decodeIfPresent(Bool.self, forKey: .allowsSupplement) ?? false,
+                  defaults: try values.decode([String].self, forKey: .defaults))
+    }
+
 }
 public struct FeedbackResponse: Equatable, Codable, Sendable {
     public var selected: [String]
@@ -46,10 +57,11 @@ public struct InlineFeedbackRequest: Equatable, Codable, Sendable {
         guard ids.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 1024 }), !title.isEmpty,
               !questions.isEmpty, questions.count <= 32, Set(questions.map(\.id)).count == questions.count,
               let bytes = try? JSONEncoder().encode(self), bytes.count <= 262_144 else { return false }
-        if kind == .approval, questions.count != 1 || questions[0].multiple || questions[0].allowsText { return false }
+        if kind == .approval, questions.count != 1 || questions[0].multiple || questions[0].allowsText || questions[0].allowsSupplement { return false }
         if kind == .shortReply, questions.count != 1 || !questions[0].allowsText || !questions[0].options.isEmpty { return false }
         return questions.allSatisfy { q in
             !q.id.isEmpty && !q.prompt.isEmpty && q.options.count <= 64 &&
+            (!q.allowsSupplement || (kind == .questionnaire && !q.options.isEmpty)) &&
             (q.allowsText || !q.options.isEmpty) && Set(q.options.map(\.id)).count == q.options.count &&
             q.options.allSatisfy { !$0.id.isEmpty && !$0.title.isEmpty } &&
             Set(q.defaults).count == q.defaults.count && Set(q.defaults).isSubset(of: Set(q.options.map(\.id))) && (q.multiple || q.defaults.count <= 1)
@@ -62,8 +74,8 @@ public struct InlineFeedbackRequest: Equatable, Codable, Sendable {
             let a = answers[q.id] ?? FeedbackResponse()
             let text = a.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return (!q.required || !a.selected.isEmpty || !text.isEmpty) &&
-                (q.multiple || (a.selected.count <= 1 && (a.selected.isEmpty || text.isEmpty))) && Set(a.selected).count == a.selected.count &&
-                Set(a.selected).isSubset(of: Set(q.options.map(\.id))) && (q.allowsText || text.isEmpty) && (a.text?.utf8.count ?? 0) <= 32_768
+                (q.multiple || (a.selected.count <= 1 && (q.allowsSupplement || a.selected.isEmpty || text.isEmpty))) && Set(a.selected).count == a.selected.count &&
+                Set(a.selected).isSubset(of: Set(q.options.map(\.id))) && (q.allowsText || text.isEmpty || (q.allowsSupplement && !a.selected.isEmpty)) && (a.text?.utf8.count ?? 0) <= 32_768
         }
     }
 }

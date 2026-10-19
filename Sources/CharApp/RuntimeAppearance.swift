@@ -6,10 +6,7 @@ extension CompanionRuntime {
     var appearanceFeatures: PetSkinFeatures? { skinStore?.selectedSkin.features }
     var appearancePose: PetSkinPose? { appearancePose(for: petPlacement) }
     func appearancePose(for placement: PetPlacement) -> PetSkinPose? {
-        let key = selectedSkinID+"/"+(skinStore?.selectedTheme ?? "")+"/"+placement.rawValue
-        if let cached = appearancePoseCache[key] { return cached }
-        guard let pose = skinStore?.selectedSkin.pose(placement: placement.rawValue,theme: skinStore?.selectedTheme) else { return nil }
-        appearancePoseCache[key] = pose; return pose
+        skinStore?.pose(placement: placement.rawValue)
     }
     var appearanceBehavior: PetSkinBehavior? { useAppearanceBehavior ? appearanceFeatures?.behavior : nil }
     func setAppearanceBehavior(_ enabled: Bool) {
@@ -52,7 +49,6 @@ extension CompanionRuntime {
     }
     func prepareAppearance() {
         appearanceScript?.stop(); appearanceScript = nil; appearanceGeneration += 1
-        appearancePoseCache.removeAll()
         audio.stop(); appearanceEventRevision += 1; appearanceAudioRevision += 1
         useAppearanceBehavior = skinStore?.behaviorEnabled ?? true
         selectedThemeID = skinStore?.selectedTheme ?? ""

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CharPlatform
 
 func performanceChecks() {
@@ -24,5 +25,21 @@ func performanceChecks() {
     assert(ProcessPerformanceSample.read(-1) == nil)
     let native = ProcessPerformanceSample.read(ProcessInfo.processInfo.processIdentifier)
     assert(native != nil && native!.physicalFootprintBytes != nil && native!.physicalFootprintBytes! > 0 && native!.residentBytes > 0 && native!.started > 0 && native!.cpuSeconds >= 0,"read actual own-process native usage")
+    // Compare the public reader to an independent POSIX seconds counter. A
+    // synthetic sample cannot catch treating Mach ticks as nanoseconds on ARM.
+    let before = ProcessPerformanceSample.read(ProcessInfo.processInfo.processIdentifier)!
+    var usageBefore = rusage(); assert(getrusage(RUSAGE_SELF, &usageBefore) == 0)
+    var digest: UInt64 = 0
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.12
+    while ProcessInfo.processInfo.systemUptime < deadline { digest = digest &* 31 &+ UInt64(clock()) }
+    let after = ProcessPerformanceSample.read(ProcessInfo.processInfo.processIdentifier)!
+    var usageAfter = rusage(); assert(getrusage(RUSAGE_SELF, &usageAfter) == 0)
+    func seconds(_ value: rusage) -> Double {
+        Double(value.ru_utime.tv_sec + value.ru_stime.tv_sec) +
+            Double(value.ru_utime.tv_usec + value.ru_stime.tv_usec) / 1e6
+    }
+    let reference = seconds(usageAfter) - seconds(usageBefore)
+    assert(reference > 0.05 && abs(after.cpuSeconds-before.cpuSeconds-reference) < 0.02,
+           "Native CPU accounting must agree with POSIX seconds; digest=\(digest)")
     print("Performance: weighted averages, gaps, pause, PID identity and native own-process read passed")
 }

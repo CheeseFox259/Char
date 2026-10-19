@@ -2,6 +2,12 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
+python3 integrations/native/runtime.test.py
+python3 integrations/pi/build-packages.py
+swift run char-package-check integration integrations/pi/packages/pi.charintegration
+node integrations/pi/feedback.test.mjs
+node integrations/pi/custom-requests.test.mjs
+python3 integrations/pi/adapter.test.py
 python3 integrations/codex-desktop-feedback/build-packages.py
 swift run char-package-check integration integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration
 python3 -m unittest discover -s integrations/codex-desktop-feedback/tests

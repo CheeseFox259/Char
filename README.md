@@ -70,7 +70,7 @@ CLI 支持 **Warp** 和 **Warp + tmux**。其他终端也可通过自定义插�
 
 微信插件用于应用级回城，返回仍存活的微信应用最近位置，不定位聊天或监控消息。VS Code 扩展用于返回原编辑器标签或终端；关闭或焦点不明确时不承诺准确返回，也不提供 Agent 监控或问答。
 
-**设置 → 注意力与声音 → 实验：在气泡内反馈** 默认关闭。只有插件提供可靠的当前请求、提交和原生接收确认时才展开问卷、短回复或审批窗口；关闭即丢弃输入，异常后直接进入 Agent。客户端实际支持范围与待验收能力见 [原生交互能力记录](docs/native-interaction-capabilities.md)。
+**魔法气泡**让点击后的会话选择、问卷和审批沿用气泡展开的表现形式。**设置 → 注意力与声音 → 实验：魔法气泡**控制就地反馈，默认关闭。只有插件提供可靠的当前请求、提交和原生接收确认时才展开问卷、短回复或审批窗口；关闭即丢弃输入，异常后直接进入 Agent。客户端实际支持范围与待验收能力见 [原生交互能力记录](docs/native-interaction-capabilities.md)。
 
 ## 添加自己的插件
 
@@ -119,4 +119,4 @@ Char 的占用会随形象、气泡数量、插件和设置窗口变化，启动
 
 菲比语音来自 [Genius-Society/phoebe_chubby](https://github.com/Genius-Society/phoebe_chubby)，遵循 [CC BY-NC-SA 4.0](https://github.com/Genius-Society/phoebe_chubby/blob/main/LICENSE)。素材来源与许可见 [说明](examples/appearance/feibi/ASSET-NOTICES.md)。
 
-Char 1.3.0 默认内置 Codex Desktop 原生反馈插件；设置中开启实验后支持已验证的问卷、短回复与单次命令审批。[发布说明](docs/release-notes-1.3.0.md) · [其他插件接入指南](docs/plugin-inline-feedback.md) · [能力缺口](docs/plugin-feedback-gaps.md)。
+当前源码为 Char 1.3.4，包含渲染与查询优化、突发事件处理及 Codex/Pi 反馈更新；性能收益与未通过项均保留记录。[1.3.4 更新说明](docs/release-notes-1.3.4.md) · [性能验证](docs/performance-optimization-results-2026-10-15.md) · [其他插件接入指南](docs/plugin-inline-feedback.md) · [能力缺口](docs/plugin-feedback-gaps.md)。下载按钮仍指向已公开的 GitHub Release，源码更新不代表发行附件已更新。

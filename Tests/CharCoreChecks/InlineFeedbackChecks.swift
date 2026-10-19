@@ -107,6 +107,33 @@ func inlineFeedbackChecks() throws {
     try check(!nativeSingle.accepts(["color": FeedbackResponse(selected: ["blue"], text: "Extra details")]),
               "single-choice native question enabled submission of option plus custom text, rejected by adapter")
 
+    // Optional protocol field opts a native questionnaire into amended choices.
+    var amendedJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(nativeSingle)) as! [String: Any]
+    var amendedQuestions = amendedJSON["questions"] as! [[String: Any]]
+    amendedQuestions[0]["allowsSupplement"] = true
+    amendedQuestions[0]["allowsText"] = false
+    amendedJSON["questions"] = amendedQuestions
+    let amended = try JSONDecoder().decode(InlineFeedbackRequest.self, from: JSONSerialization.data(withJSONObject: amendedJSON))
+    try check(amended.isValid && amended.accepts(["color": FeedbackResponse(selected: ["blue"], text: "Extra details")]),
+              "native amended option must preserve its selected value and supplement")
+    try check(!amended.accepts(["color": FeedbackResponse(text: "Standalone custom answer")]), "supplement must not bypass native allowOther=false")
+    forms.updateSettings(CharSettings(filterSeconds: 0, inlineFeedbackEnabled: true))
+    forms.receiveFeedback(amended); _ = forms.openFeedback(for: key)
+    try checkEqual(forms.submitFeedback(["color": FeedbackResponse(selected: ["blue"], text: "Extra details")])?.answers["color"],
+                   FeedbackResponse(selected: ["blue"], text: "Extra details"))
+
+    amendedQuestions[0].removeValue(forKey: "allowsSupplement")
+    amendedQuestions[0]["allowsText"] = true
+    amendedJSON["questions"] = amendedQuestions
+    let legacy = try JSONDecoder().decode(InlineFeedbackRequest.self, from: JSONSerialization.data(withJSONObject: amendedJSON))
+    try check(!legacy.questions[0].allowsSupplement && !legacy.accepts(["color": FeedbackResponse(selected: ["blue"], text: "Extra")]),
+              "old plugins must retain their single-choice contract")
+    amendedJSON["kind"] = "approval"
+    amendedQuestions[0]["allowsText"] = false; amendedQuestions[0]["allowsSupplement"] = true
+    amendedJSON["questions"] = amendedQuestions
+    try check(!JSONDecoder().decode(InlineFeedbackRequest.self, from: JSONSerialization.data(withJSONObject: amendedJSON)).isValid,
+              "supplements cannot enable arbitrary text in an approval")
+
     let short = InlineFeedbackRequest(pluginID: "fixture", instanceID: "one", requestID: "reply", revision: "1", occurrence: request.occurrence,
         kind: .shortReply, title: "Requested reply", questions: [FeedbackQuestion(id: "reply", prompt: "Reply", allowsText: true)])
     try check(short.isValid && short.accepts(["reply": FeedbackResponse(text: "A short answer")]))

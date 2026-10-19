@@ -57,7 +57,7 @@ extension CompanionRuntime {
         try await Task.sleep(nanoseconds: 1_300_000_000)
         try require(performanceMonitor.rows.first?.statistics.physicalFootprintBytes != nil && performanceMonitor.rows.first?.statistics.averagePhysicalFootprintBytes != nil && performanceMonitor.rows.first?.statistics.averageCPUPercent != nil,"performance dashboard did not sample real host")
         let shapeRow = performanceMonitor.rows.first { $0.target.id == "skin/"+manifest.id }
-        try require(shapeRow?.target.imageCacheBytes == skinStore.cachedImageBytes(for:manifest.id),"shape cached pixels not attributed to the shape")
+        try require(shapeRow?.target.imageCacheBytes == skinStore.cachedImageBytes(for:manifest.id)+panel.surface.pet.petArtworkCacheBytes,"shape cached pixels not attributed to the shape")
         if let output = ProcessInfo.processInfo.environment["CHAR_APPEARANCE_CHECK_OUTPUT"] {
             let view = NSHostingView(rootView: ScrollView { PerformanceSettingsView(runtime: self,monitor: performanceMonitor).padding(16) }.frame(width: 530,height: 650).background(Color(nsColor: .windowBackgroundColor)))
             let window = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 530,height: 650),styleMask: [.titled],backing: .buffered,defer: false)

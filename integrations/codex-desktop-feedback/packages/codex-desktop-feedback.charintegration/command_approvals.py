@@ -74,7 +74,7 @@ def prepare(native, configuration, deadline, marker):
     A nonce sent only to the verified owner removes any dependence on Desktop
     notification preferences or the active conversation's foreground status.
     """
-    if form(native) is None: return None
+    if native.get("method") not in {METHOD, "item/fileChange/requestApproval"} or type(native.get("id")) is not int: return None
     root = Path(configuration.get("desktopLogRoot", str(Path.home()/"Library/Logs/com.openai.codex")))
     p = native["params"]; instant = datetime.datetime.fromtimestamp(p["startedAtMs"]/1000, datetime.timezone.utc)
     days = {instant.strftime("%Y/%m/%d"), datetime.datetime.now().strftime("%Y/%m/%d"),
@@ -138,7 +138,7 @@ def received(watermark, native, expected, deadline):
                 continue
             if renderer == watermark["renderer"] and ("Unexpected approval request method" in line or
                     "Conversation state not found" in line and f.get("conversationId") == native["params"]["threadId"]): return False
-            if "Sending server response" not in line or f.get("id") != str(native["id"]) or f.get("method") != METHOD: continue
+            if "Sending server response" not in line or f.get("id") != str(native["id"]) or f.get("method") != native["method"]: continue
             if fenced: return False
             if (f.get("rendererWebContentsId"), f.get("rendererWindowId")) != watermark["renderer"]: return False
             result, _ = json.JSONDecoder().raw_decode(line.split(" response=", 1)[1])

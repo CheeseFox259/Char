@@ -7,7 +7,8 @@
 | 直接 Warp | Stable 控制 CLI 可调用但无可发现实例；授权的独立 WarpOss 构建启用 Scripting，新增已有 pane 的持久 UUID 与真实键盘焦点字段。实机验证分屏、跨标签/窗口、UUID URI、关闭 pane；Char 公共平台接口已验证 exact 到达及关闭后 fallback。 | 新版 WarpOss 直接终端接入已实现：Claude/Codex CLI Hook、Pi 扩展及 Kimi CLI Hook 绑定 UUID，后续 transcript 保留绑定，显式未知 Hook 或 closed 后重新出现撤销旧绑定。旧版本/字段缺失继续应用级降级。真实 Claude 根会话的 SessionStart/SessionEnd Hook 已绑定对应 UUID，并通过 Char 平台接口确认准确到达；2026-10-12 使用者确认精准跳转验收通过；Char 自动清除整条路径仍待日常验收。tmux 不声明准确支持。 |
 | Warp + tmux | 两个独立、已清理的临时 server 都分配 `%0`，各自 active=1、attached=0。证明 pane ID 和 active 不具有前台 Warp 身份语义。 | 不凭这些标志宣称准确；两个自有 attached client 已证明分别映射不同 Warp UUID；完整产品链未实现。用户要求以 Warp 精准定位为验收重点，停止额外多客户端实验；自有 server/client 已清理。 |
 | Claude Code CLI | `2.1.263`。实际隔离手动 slash command 触发 UserPromptExpansion，经当前 char-hook 验证根会话身份、项目与 userInput 标记均匹配；普通 UserPromptSubmit 也可由自动任务触发。反馈候选探查首次未登录，第二次45秒超时，后续 AskUserQuestion 候选20秒超时且未观察到原生请求，无答案接收证据。 | 只接入已验证的 slash command 介入；普通文本提交及 MCP prompt 来源仍未验证。审批、问卷及请求短回复不声明生产支持。 |
-| Codex Desktop | Char 1.3.0 默认内置 0.6.0；当前本地 Desktop 私有 IPC，原生异步问卷／短回复与单次命令审批已有真实答案接收证据。 | 原 Codex 气泡展开、跨聊天续题、输入互斥、完整命令允许／取消及前台目标均已验收。额外权限 profile 仅隔离契约检查，默认关闭；文件修改、远程、子 Agent、多选及准确聊天焦点未声明。详见[反馈验收记录](../integrations/codex-desktop-feedback/VERIFICATION.md)。 |
+| Codex Desktop | 已发布 Char 1.3.0 默认 0.6.0；本轮开发默认 0.7.1；当前本地 Desktop 私有 IPC，原生异步问卷／短回复与单次命令审批已有真实答案接收证据。 | 原 Codex 气泡展开、跨聊天续题、输入互斥、完整命令允许／取消及前台目标均已验收。小型文件 diff／已知 turn 权限 profile 默认接入、公开契约通过，真实收发未验收；UUID 路由返回 fallback，无准确焦点证明。远程、子 Agent、多选不在本轮范围。详见[反馈验收记录](../integrations/codex-desktop-feedback/VERIFICATION.md)。 |
+| pi | 0.3.0 复用Pi 1.1.0的原始Promise及已核对custom done；真实interactive CLI问卷／危险命令拒绝收到原结果，原guardrails拦截器allow/deny/stop通过。 | 原请求可气泡反馈，原生介入与Warp UUID接入。未知custom/editor与tmux精度不声明；日常Char鼠标路径仍待验收。详见[验证](../integrations/pi/VERIFICATION.md)。 |
 | Char 开发反馈 adapter | 独立进程、明确请求身份、一次提交及匹配回执可通过公开 router 与进程契约验证；内容明确标记开发模拟。 | 只证明宿主协议和原生 Char 控件，不证明任何 Agent 支持。 |
 
 ## 已完成的宿主路径
@@ -16,7 +17,7 @@
 
 Claude 的 UserPromptExpansion（slash_command）保留已验证的介入语义；需通过正常安装/更新加载新 Hook。普通 UserPromptSubmit、工具继续、普通 running、应用前台和可见 pane 不算已查看。Codex Hook 未独立证明用户来源，不推断介入。可选 `interaction-v1` 提供插件请求、提交及前台准确焦点契约，按声明能力与实际握手协商启用。原生能力缺失时不会靠模拟按键、目录匹配或替代会话补齐。
 
-实验设置默认关闭。统一窗口支持完整审批内容、问卷、多选及明确请求短回复，关闭丢弃输入，未知结果不重试，同一异常请求仅跳转。用户阅读不持有普通插件请求。Codex Desktop 默认内置插件声明已验收的原生反馈能力；其他插件未声明。开启实验也不会将不可用客户端变成可操作窗口。通用经验及各端缺口见[接入指南](plugin-inline-feedback.md)与[能力清单](plugin-feedback-gaps.md)。
+实验设置默认关闭。统一窗口支持完整审批内容、问卷、多选及明确请求短回复，关闭丢弃输入，未知结果不重试，同一异常请求仅跳转。用户阅读不持有普通插件请求。Codex Desktop 默认内置插件声明已验收的原生反馈能力；pi 开发包也声明原生反馈；其他插件未声明。开启实验也不会将不可用客户端变成可操作窗口。通用经验及各端缺口见[接入指南](plugin-inline-feedback.md)与[能力清单](plugin-feedback-gaps.md)。
 
 ## 验收与恢复
 

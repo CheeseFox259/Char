@@ -23,7 +23,7 @@ try {
   assert.equal((await pi.request('inspect')).status,'ready');
   const piDir=join(root,'.pi/agent/extensions/char');
   await writeFile(join(piDir,'unrelated.txt'),'user data');
-  assert((await readFile(join(piDir,'index.js'),'utf8')).includes(JSON.stringify(binary)));
+  assert((await readFile(join(piDir,'index.ts'),'utf8')).includes(JSON.stringify(binary)));
   await pi.request('update');await pi.request('uninstall');
   assert.equal(await readFile(join(piDir,'unrelated.txt'),'utf8'),'user data');
   assert.equal((await pi.request('inspect')).status,'notInstalled');

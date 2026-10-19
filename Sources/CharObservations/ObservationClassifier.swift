@@ -79,11 +79,15 @@ public enum ObservationClassifier {
     }
 
     public static func codexMetadata(in url: URL) -> CodexSession? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 128_000),
-              let first = data.split(separator: 10).first else { return nil }
-        return metadata(Data(first))
+        // Startup visits every journal. Release bridged data/JSON temporaries
+        // per file instead of retaining them through the entire scan.
+        autoreleasepool {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: 128_000),
+                  let first = data.split(separator: 10).first else { return nil }
+            return metadata(Data(first))
+        }
     }
 
     private static func metadata(_ data: Data) -> CodexSession? {

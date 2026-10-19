@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Char protocol entry point. Observes existing Desktop-owned local sessions."""
-import concurrent.futures
+from contextlib import closing
 import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
-import signal
 import sqlite3
+import subprocess
+import re
 import sys
 import threading
 import time
@@ -16,21 +17,24 @@ import uuid
 from transport import DesktopConnection, VALUE_LIMIT
 import async_questions
 import permissions
+import file_approvals
 import command_approvals
 
 CONFIG = json.loads(os.environ.get("CHAR_PLUGIN_CONFIG", "{}"))
 WORK_END = os.environ.get("CHAR_WORK_END", "codexDesktop")
 HOME_ROOT = Path.home() / ".codex"
-OUTPUT_LOCK = threading.Lock()
-
-
-def emit(value):
-    with OUTPUT_LOCK:
-        print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+if not (Path(__file__).resolve().parent/'char_adapter_runtime.py').is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'native'))
+from char_adapter_runtime import ProtocolOutput, serve
+emit = ProtocolOutput()
 
 
 def stamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
 def patch(state, change):
@@ -92,13 +96,15 @@ class Adapter:
                     state["revision"] = change["revision"]
                 self.trim_history(thread, state)
                 self.enforce_cache_budget(state)
+                requests = self.pending_requests(state)
+                encoded = [canonical(request) for request in requests]
                 for submission in self.submissions.values():
                     if submission["identity"]["nativeID"] == thread and (state.get("projectionOverflow") or any(
                             request.get("id") != submission["nativeRequestID"] or
-                            hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != submission["identity"]["revision"]
-                            for request in self.pending_requests(state))):
+                            hashlib.sha256(data).hexdigest() != submission["nativeRevision"]
+                            for request, data in zip(requests, encoded))):
                         submission["otherPending"] = True
-                if self.active: self.publish(thread, state)
+                if self.active: self.publish(thread, state, requests, encoded)
                 self.trim_receipts(thread, state)
                 self.trim_history(thread, state)
             except (ValueError, KeyError, TypeError, IndexError):
@@ -129,7 +135,7 @@ class Adapter:
             if not path or path[0] != "turnHistory": continue
             if "value" not in operation and operation.get("op") != "remove": continue
             # Ignored text/tool patches must not create placeholder history.
-            if len(path) > 6 and path[6] not in {"questions", "input", "content", "id", "type", "status", "clientUserMessageId", "requestId", "turnId", "completed", "response"}: continue
+            if len(path) > 6 and path[6] not in {"questions", "input", "content", "id", "type", "status", "clientUserMessageId", "requestId", "turnId", "completed", "response", "changes"}: continue
             target = state
             for key in path[:-1]:
                 if isinstance(target, dict): target = target.setdefault(key, {})
@@ -229,13 +235,14 @@ class Adapter:
                 "title": " / ".join(q["header"] for q in params["questions"] if q["header"].strip()) or "Codex 提问",
                 "detail": "", "questions": questions}
 
-    def publish(self, thread, state):
+    def publish(self, thread, state, requests=None, encoded=None):
         if state.get("parentThreadId"):
             for identity, record in list(self.records.items()):
                 if record["feedback"]["nativeID"] == thread: self.records.pop(identity)
             return
         current = set()
-        requests = self.pending_requests(state)
+        if requests is None: requests = self.pending_requests(state)
+        if encoded is None: encoded = [canonical(request) for request in requests]
         pending_reason = state.get("overflowReason") if state.get("projectionOverflow") and state.get("threadRuntimeStatus", {}).get("type") == "active" else None
         if requests:
             methods = {request.get("method") for request in requests}
@@ -244,10 +251,10 @@ class Adapter:
         status = state.get("threadRuntimeStatus") or {}
         activity = "stopped:"+pending_reason if pending_reason else "running" if status.get("type") == "active" else "idle"
         previous = self.observed.get(thread)
-        pending = [request for request in requests if
+        pending = [data for request, data in zip(requests, encoded) if
                    (pending_reason == "approval" and request.get("method") in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"}) or
                    (pending_reason == "question" and request.get("method") in {"item/tool/requestUserInput", "item/tool/requestOptionPicker", "mcpServer/elicitation/request", async_questions.METHOD})]
-        context = "projection-overflow" if state.get("projectionOverflow") and pending_reason else hashlib.sha256(json.dumps(pending, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if pending_reason else activity
+        context = "projection-overflow" if state.get("projectionOverflow") and pending_reason else hashlib.sha256(b"[" + b",".join(pending) + b"]").hexdigest() if pending_reason else activity
         if activity != previous or context != self.stop_contexts.get(thread):
             self.observed[thread] = activity
             self.stop_contexts[thread] = context
@@ -264,30 +271,30 @@ class Adapter:
                       "target": {"sessionName": state.get("title", ""), "projectPath": state.get("cwd", "")}}})
             elif status.get("type") == "notLoaded" and previous is not None:
                 emit({"version": 1, "event": {"workEnd": WORK_END, "nativeID": thread, "timestamp": stamp(), "state": "closed"}})
-        for native in requests[:64]:
+        for native, native_bytes in zip(requests[:64], encoded[:64]):
             # Multiple independent pending requests cannot share one actionable
             # stop/receipt. Keep the whole session in the native client instead.
             if len(requests) != 1: break
             is_permission = native.get("method") == permissions.METHOD
             is_command = native.get("method") == command_approvals.METHOD
-            if is_permission and thread not in permissions.verification_threads(CONFIG): continue
-            if native.get("method") not in {"item/tool/requestUserInput", async_questions.METHOD, permissions.METHOD, command_approvals.METHOD}: continue
+            is_file = native.get("method") == file_approvals.METHOD
+            if native.get("method") not in {"item/tool/requestUserInput", async_questions.METHOD, permissions.METHOD, command_approvals.METHOD, file_approvals.METHOD}: continue
             params = native.get("params", {})
             if params.get("threadId") != thread or not params.get("turnId") or not params.get("itemId"): continue
             if is_permission and (native.get("completed") is True or type(native.get("id")) not in {str, int} or permissions.receipt_matches(state, native)): continue
             # Approval callback IDs may be reused by a different chat/turn.
-            identity = "desktop:"+state["owner"]+":"+(hashlib.sha256(json.dumps([thread, params["turnId"], params["itemId"], native.get("id")]).encode()).hexdigest() if is_permission or is_command else str(native.get("id")))
-            revision = hashlib.sha256(json.dumps(native, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            identity = "desktop:"+state["owner"]+":"+(hashlib.sha256(json.dumps([thread, params["turnId"], params["itemId"], native.get("id")]).encode()).hexdigest() if is_permission or is_command or is_file else str(native.get("id")))
+            form = file_approvals.form(native, state) if is_file else command_approvals.form(native) if is_command else permissions.form(native) if is_permission else self.question_form(params)
+            if form is None: continue
+            revision = hashlib.sha256(b'{"form":' + canonical(form) + b',"native":' + native_bytes + b'}').hexdigest()
             old = self.records.get(identity)
             if old and old["feedback"]["revision"] == revision:
                 current.add(identity); continue
-            form = command_approvals.form(native) if is_command else permissions.form(native) if is_permission else self.question_form(params)
-            if form is None: continue
             feedback = {"workEnd": WORK_END, "nativeID": thread, "requestID": identity, "revision": revision,
                         "stoppedAt": self.stop_times[thread], **form}
             if len(json.dumps(feedback).encode()) > 262144 or len(self.records) >= 64 and identity not in self.records: continue
             current.add(identity)
-            self.records[identity] = {"native": native, "owner": state["owner"], "feedback": feedback}
+            self.records[identity] = {"native": native, "nativeRevision": hashlib.sha256(native_bytes).hexdigest(), "owner": state["owner"], "feedback": feedback}
             emit({"version": 1, "feedback": feedback})
         for identity, record in list(self.records.items()):
             if record["feedback"]["nativeID"] == thread and identity not in current: self.records.pop(identity)
@@ -300,7 +307,7 @@ class Adapter:
         root = Path(CONFIG.get("codexRoot", str(HOME_ROOT)))
         database = max(root.glob("state_*.sqlite"), key=lambda path: path.stat().st_mtime, default=None)
         if database is None: return {}
-        with sqlite3.connect(database.as_uri()+"?mode=ro", uri=True, timeout=.2) as connection:
+        with closing(sqlite3.connect(database.as_uri()+"?mode=ro", uri=True, timeout=.2)) as connection:
             return dict(connection.execute("SELECT id, updated_at FROM threads WHERE archived=0 AND originator='Codex Desktop' AND source='vscode' ORDER BY updated_at DESC LIMIT 64"))
 
     def discover_loop(self, stopping):
@@ -363,7 +370,7 @@ class Adapter:
         if method == "inspect":
             try: self.connect(deadline)
             except (OSError, ValueError, TimeoutError): return {"status": "unavailable", "detail": "Codex Desktop local coordination channel unavailable."}
-            return {"status": "ready", "detail": "Native Desktop questions and correlated local command approvals."}
+            return {"status": "ready", "detail": "Native Desktop questions, local request approvals and chat links."}
         if method == "start":
             self.connect(deadline)
             if not self.active:
@@ -371,6 +378,19 @@ class Adapter:
                 threading.Thread(target=self.discover_loop, args=(self.stopping,), daemon=True).start()
             return {}
         if method == "stop": self.stop(deadline); return {}
+        if method == "visit":
+            thread = params.get("nativeID", "")
+            if not isinstance(thread, str) or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", thread):
+                return {"outcome": "unavailable"}
+            self.fresh(thread, deadline)
+            with self.condition:
+                if not self.states.get(thread, {}).get("fresh") or self.states[thread].get("parentThreadId"): return {"outcome": "unavailable"}
+            try:
+                subprocess.run(["/usr/bin/open", "-b", "com.openai.codex", "codex://threads/"+thread],
+                    check=True, timeout=max(.001, deadline-time.monotonic()), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError): return {"outcome": "unavailable"}
+            # The route names the exact chat; IPC does not prove keyboard focus.
+            return {"outcome": "fallback", "nativeID": thread}
         if method == "feedback.check":
             self.fresh(params["nativeID"], deadline)
             with self.condition:
@@ -378,7 +398,7 @@ class Adapter:
                 state = self.states.get(params["nativeID"], {})
                 if not state.get("fresh") or not self.connection.connected: raise OSError("Desktop unavailable")
                 valid = record is not None and record["feedback"]["nativeID"] == params["nativeID"] and record["feedback"]["revision"] == params["revision"]
-            if valid and record["native"]["method"] == command_approvals.METHOD:
+            if valid and record["native"]["method"] in {command_approvals.METHOD, file_approvals.METHOD}:
                 valid = self.command_watermark(record, deadline) is not None
                 if valid: self.fresh(params["nativeID"], deadline)
                 with self.condition:
@@ -399,7 +419,7 @@ class Adapter:
         # Supported native command request IDs are integers. A unique string
         # probe cannot approve one; it maps this exact owner's live logger.
         marker = "char-approval-anchor-"+str(uuid.uuid4())
-        response = self.connection.request(command_approvals.SUBMIT_METHOD, {
+        response = self.connection.request(file_approvals.SUBMIT_METHOD if record["native"]["method"] == file_approvals.METHOD else command_approvals.SUBMIT_METHOD, {
             "conversationId": record["feedback"]["nativeID"], "requestId": marker,
             "decision": "cancel"}, deadline, target=record["owner"])
         if response.get("resultType") != "success" or response.get("handledByClientId") != record["owner"] or response.get("result", {}).get("ok") is not True: return None
@@ -442,8 +462,8 @@ class Adapter:
             expected = self.answers(record, params.get("answers"))
             if record["native"]["method"] == permissions.METHOD: expected = permissions.response(record, params["answers"])
         watermark = None
-        if record["native"]["method"] == command_approvals.METHOD:
-            expected = command_approvals.decision(record, params["answers"])
+        if record["native"]["method"] in {command_approvals.METHOD, file_approvals.METHOD}:
+            expected = file_approvals.decision(record, params["answers"]) if record["native"]["method"] == file_approvals.METHOD else command_approvals.decision(record, params["answers"])
             watermark = self.command_watermark(record, deadline)
             if watermark is None: return self.result(params, "expired")
             self.fresh(params["nativeID"], deadline)
@@ -457,14 +477,15 @@ class Adapter:
                 if completed is None: return self.result(params, "unknown")
                 removed = self.submissions.pop(completed); self.attempted.discard(tuple(removed["identity"].values()))
             self.attempted.add(attempt)
-            submission = {"identity": identity, "payload": payload, "nativeRequestID": record["native"]["id"], "nativeTurnID": record["native"]["params"]["turnId"], "otherPending": False, "result": self.result(params, "unknown")}
+            submission = {"identity": identity, "payload": payload, "nativeRevision": record["nativeRevision"], "nativeRequestID": record["native"]["id"], "nativeTurnID": record["native"]["params"]["turnId"], "otherPending": False, "result": self.result(params, "unknown")}
             self.submissions[params["submissionID"]] = submission
         try:
             is_async = record["native"]["method"] == async_questions.METHOD
             is_permission = record["native"]["method"] == permissions.METHOD
-            is_command = record["native"]["method"] == command_approvals.METHOD
+            is_command = record["native"]["method"] in {command_approvals.METHOD, file_approvals.METHOD}
+            approval_submit = file_approvals.SUBMIT_METHOD if record["native"]["method"] == file_approvals.METHOD else command_approvals.SUBMIT_METHOD
             if is_command:
-                response = self.connection.request(command_approvals.SUBMIT_METHOD, {
+                response = self.connection.request(approval_submit, {
                     "conversationId": params["nativeID"], "requestId": record["native"]["id"],
                     "decision": expected}, deadline, target=record["owner"])
                 confirmed = response.get("result", {}).get("ok") is True
@@ -490,7 +511,7 @@ class Adapter:
                 # numeric native command IDs cannot equal this UUID string.
                 # Seeing it proves prior owner dispatch/no-op logs have arrived.
                 watermark["fence"] = "char-approval-receipt-"+str(uuid.uuid4())
-                fence = self.connection.request(command_approvals.SUBMIT_METHOD, {
+                fence = self.connection.request(approval_submit, {
                     "conversationId": params["nativeID"], "requestId": watermark["fence"],
                     "decision": expected}, deadline, target=record["owner"])
                 if fence.get("resultType") != "success" or fence.get("handledByClientId") != record["owner"] or fence.get("result", {}).get("ok") is not True:
@@ -529,32 +550,9 @@ class Adapter:
 
 
 def main():
-    adapter = Adapter(); executor = concurrent.futures.ThreadPoolExecutor(max_workers=4); capacity = threading.BoundedSemaphore(16)
-    def respond(request, deadline):
-        try:
-            if request.get("version") != 1: raise ValueError("Unsupported protocol")
-            if time.monotonic() >= deadline: raise TimeoutError()
-            result = adapter.handle(request["method"], request.get("params") or {}, deadline)
-            emit({"version": 1, "id": request["id"], "result": result})
-        except (ValueError, KeyError, TypeError, OSError, TimeoutError):
-            emit({"version": 1, "id": request.get("id", ""), "error": "Codex Desktop request unavailable"})
-        finally: capacity.release()
-    def shutdown(_signal=None, _frame=None):
-        adapter.close()
-        if _signal is not None: os._exit(0)
-    signal.signal(signal.SIGTERM, shutdown)
-    try:
-        while True:
-            line = sys.stdin.buffer.readline(1024*1024+1)
-            deadline = time.monotonic()+2.7
-            if not line: break
-            if len(line) > 1024*1024 or not line.endswith(b"\n"): break
-            request = json.loads(line)
-            if not capacity.acquire(blocking=False):
-                emit({"version": 1, "id": request.get("id", ""), "error": "Too many pending requests"}); continue
-            executor.submit(respond, request, deadline)
-    finally:
-        shutdown(); executor.shutdown(wait=True, cancel_futures=False)
+    adapter = Adapter()
+    serve(lambda request, deadline: adapter.handle(request['method'], request.get('params') or {}, deadline),
+          adapter.close, emit, error='Codex Desktop request unavailable')
 
 
-if __name__ == "__main__": main()
+if __name__ == '__main__': main()

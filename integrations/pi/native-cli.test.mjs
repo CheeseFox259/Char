@@ -49,7 +49,7 @@ try {
     if (tmuxPane) environment.TMUX_PANE = tmuxPane;
     const child = spawn(resolve(piBinary), ['--offline', '--no-extensions', '--no-skills', '--no-prompt-templates',
       '--no-themes', '--no-context-files', '--no-approve', '--no-tools', '--no-session',
-      '--extension', join(extension, 'index.js'), '--provider', 'char-local', '--model', 'fixture',
+      '--extension', join(extension, 'index.ts'), '--provider', 'char-local', '--model', 'fixture',
       '--print', 'Harmless local fixture.'], {
       cwd: working, env: environment,
       stdio: ['ignore', 'pipe', 'pipe'],

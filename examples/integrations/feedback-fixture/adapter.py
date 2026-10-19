@@ -32,7 +32,9 @@ def publish(kind):
                            {"id": "second", "title": "Deny" if kind == "approval" else "Beta", "detail": "Development value"}],
                        "multiple": kind == "questionnaire", "required": True, "allowsText": text, "defaults": []}],
     }
-    if kind == "questionnaire":
+    if kind == "questionnaire" and config.get("supplement") == "true":
+        current["questions"][0].update(multiple=False, allowsSupplement=True, defaults=["first"])
+    elif kind == "questionnaire":
         current["questions"][0]["defaults"] = ["first"]
         current["questions"].append({"id": "context", "prompt": "Optional explanation", "options": [], "multiple": False,
                                      "required": False, "allowsText": True, "defaults": []})
@@ -81,6 +83,8 @@ def respond(request):
         if config.get("verifySmokeAnswers") == "true":
             answer = (params.get("answers") or {}).get("answer") or {}
             correct = answer.get("text") == "Disposable native window test" if current["kind"] == "shortReply" else answer.get("selected") == (["first", "second"] if current["kind"] == "questionnaire" else ["first"])
+            if config.get("supplement") == "true":
+                correct = answer.get("selected") == ["second"] and answer.get("text") == "because calm"
             if not correct:
                 return result(params, "rejected")
         receipt = result(params, config.get("result", "accepted"))

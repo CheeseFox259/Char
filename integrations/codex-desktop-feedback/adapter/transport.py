@@ -43,7 +43,8 @@ class Body:
     def whitespace(self):
         while self.peek() in b" \t\r\n": self.index += 1
 
-    def string(self, retain=True, reply_only=False):
+    def string(self, retain=True, reply_only=False, max_bytes=None):
+        retained_before = self.retained
         if self.byte() != 34: raise ValueError("Expected string")
         parts = [b'"'] if retain else None; length = 1
         prefix = b'"<send_user_message_question_reply>'; undecided = b'"' if reply_only else None
@@ -58,6 +59,9 @@ class Body:
                 elif len(undecided) == len(prefix): undecided = None
             if retain:
                 length += len(piece)
+                if max_bytes is not None and length > max_bytes:
+                    retain = False; parts = None; self.retained = retained_before
+            if retain:
                 if length > VALUE_LIMIT: raise ValueError("Native value exceeds bound")
                 self.charge(len(piece))
                 parts.append(piece)
@@ -87,7 +91,7 @@ class Body:
     def value(self, mode=None, depth=0):
         if depth > 64: raise ValueError("Projection nesting exceeds bound")
         self.whitespace(); first = self.peek()
-        if first == 34: return self.string(reply_only=mode == "replyText")
+        if first == 34: return self.string(reply_only=mode == "replyText", max_bytes=8192 if mode == "fileChanges" else None)
         if first == 91:
             self.index += 1; sparse = mode in {"turns", "receiptItems", "asyncItems"}; result = {} if sparse else []; index = 0; self.whitespace()
             if self.peek() == 93: self.index += 1; return result
@@ -95,7 +99,7 @@ class Body:
                 child = {"patches": "patch", "turns": "turn", "receiptItems": "receipt", "asyncItems": "asyncItem"}.get(mode, mode)
                 before = self.retained; value = self.value(child, depth+1)
                 if sparse:
-                    if mode == "turns" and value.get("items") or mode == "receiptItems" and value.get("type") in {"userInputResponse", "permissionRequest"} or mode == "asyncItems" and (value.get("type") == "permissionRequest" or value.get("questions") or any(entry.get("text") for entry in value.get("input", [])+value.get("content", []))):
+                    if mode == "turns" and value.get("items") or mode == "receiptItems" and value.get("type") in {"userInputResponse", "permissionRequest"} or mode == "asyncItems" and (value.get("type") in {"permissionRequest", "fileChange"} or value.get("questions") or any(entry.get("text") for entry in value.get("input", [])+value.get("content", []))):
                         result[index] = value
                     else: self.retained = before
                 else: result.append(value)
@@ -134,6 +138,7 @@ class Body:
     @staticmethod
     def field(mode, key, partial):
         if mode is None: return True, None
+        if mode == "fileChanges": return True, "fileChanges"
         if mode == "frame":
             return key in {"type", "method", "requestId", "sourceClientId", "handledByClientId", "version", "resultType", "result", "error", "params"}, "params" if key == "params" else None
         if mode == "params":
@@ -148,7 +153,7 @@ class Body:
         if mode == "asyncTurn": return key in {"turnId", "status", "items"}, "asyncItems" if key == "items" else None
         if mode == "asyncItem":
             if key == "response": return partial.get("type") == "permissionRequest", None
-            return key in {"id", "type", "status", "clientUserMessageId", "questions", "input", "content", "requestId", "turnId", "completed", "response"}, "replyContent" if key in {"input", "content"} else None
+            return key in {"id", "type", "status", "clientUserMessageId", "questions", "input", "content", "requestId", "turnId", "completed", "response", "changes"}, "replyContent" if key in {"input", "content"} else "fileChanges" if key == "changes" else None
         if mode == "replyContent": return key in {"type", "text"}, "replyText" if key == "text" else None
         if mode == "turn":
             return key in {"id", "items"}, "receiptItems" if key == "items" else None
@@ -165,6 +170,7 @@ class Body:
                     if len(path) == 6 and path[4] == "items": return True, "asyncItem"
                     if len(path) >= 7 and path[4] == "items":
                         if path[6] == "questions": return True, None
+                        if path[6] == "changes": return True, "fileChanges"
                         if path[6] in {"input", "content"}:
                             if len(path) == 7: return True, "replyContent"
                             if len(path) == 8: return True, "replyContent"

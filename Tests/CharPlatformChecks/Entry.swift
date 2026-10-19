@@ -121,6 +121,12 @@ import ServiceManagement
         assert(DisplayFocusGeometry.displayID(for: CGRect(x: 50, y: 10, width: 140, height: 80), displays: [left, right]) == 1, "window center in screen gap must use actual overlap")
         assert(DisplayFocusGeometry.windowBounds(axBounds: nil, processID: 41, windows: [other, front]) == nil, "never use another application's geometry")
         assert(DisplayFocusGeometry.windowBounds(axBounds: left.bounds, processID: 40, windows: [front]) == left.bounds, "authorized focused-window geometry has precedence")
+        var fallbackReads = 0
+        func fallbackWindows() -> [WindowGeometry] { fallbackReads += 1; return [front] }
+        assert(DisplayFocusGeometry.windowBounds(axBounds: left.bounds, processID: 40, windows: fallbackWindows()) == left.bounds)
+        assert(fallbackReads == 0, "valid AX geometry must not enumerate fallback windows")
+        assert(DisplayFocusGeometry.windowBounds(axBounds: .zero, processID: 40, windows: fallbackWindows()) == front.bounds)
+        assert(fallbackReads == 1, "invalid AX geometry must retain the foreground CG fallback")
         let overlay = WindowGeometry(processID: 40, number: 7, layer: 3, bounds: left.bounds)
         let empty = WindowGeometry(processID: 40, number: 8, layer: 0, bounds: .zero)
         assert(DisplayFocusGeometry.windowBounds(axBounds: nil, processID: 40, windows: [overlay, empty, front]) == front.bounds, "ignore overlays and empty windows")

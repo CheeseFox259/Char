@@ -51,23 +51,23 @@ public final class DecodedImageCache {
         fileKeys.removeAll()
     }
     public func image(at url: URL, maxPixels: Int, owner: String) -> NSImage? {
-        let source = url.standardizedFileURL
         let data: Data?
         let identity: FileKey
-        if let key = fileKeys[source] { identity = key; data = nil }
+        if let key = fileKeys[url] { identity = key; data = nil }
         else {
+            let source = url.standardizedFileURL
             guard let loaded = try? Data(contentsOf:source),
                   let imageSource = CGImageSourceCreateWithData(loaded as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
                   let properties = CGImageSourceCopyPropertiesAtIndex(imageSource,0,nil) as? [CFString:Any],
                   let width = properties[kCGImagePropertyPixelWidth] as? Int,
                   let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
             identity = FileKey(hash:SHA256.hash(data:loaded).map { String(format:"%02x",$0) }.joined(),maxDimension:max(width,height))
-            fileKeys[source] = identity; data = loaded
+            fileKeys[url] = identity; data = loaded
         }
         let pixels = min(max(1,maxPixels),identity.maxDimension)
         return image(key:identity.hash,maxPixels:pixels,owner:owner) {
             autoreleasepool {
-                guard let loaded = data ?? (try? Data(contentsOf:source)),
+                guard let loaded = data ?? (try? Data(contentsOf:url)),
                       let source = CGImageSourceCreateWithData(loaded as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
                       let cg = CGImageSourceCreateThumbnailAtIndex(source,0,[
                         kCGImageSourceCreateThumbnailFromImageAlways:true,

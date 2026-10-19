@@ -59,15 +59,17 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 
 只使用可信原生事件或增量日志，正文关键词和“很久没输出”不能推断原因。启动/重新启用从新活动开始，不回放历史记录。日志实现保持完整行、EOF 基线、截短/轮转、关闭水位；公共过滤、排序、重复/乱序、已查看、声音与 Hold 交给 Char。
 
+监控 target 可传 `terminalSessionUUID` 与 `terminalIdentityObserved:true`：仅转交原生观察的终端绑定，不用目录／标题猜 UUID。CLI 清单为 Warp Stable 时，宿主只对已观察绑定允许已知 `dev.warp.WarpOss` 变体；其他 bundle 仍必须匹配清单。准确访问和焦点继续由宿主 Warp 能力验证，单有字段不能宣称 exact。
+
 ## 可选交互扩展 interaction-v1
 
 保留基础 JSONL `version:1`。新增 `feedback`、`intervention`、`sessionFocus` 清单能力要求同包具备 `monitor` 和工作端身份；旧清单无需升级。`hello` 响应必须显式包含 `extensions:["interaction-v1"]`，反馈还须包含实际可提交的 `feedbackKinds`（`approval`、`questionnaire`、`shortReply`）。没有协商时拒绝新方法和新语义，旧监控、访问与回城继续可用。
 
 普通事件可增加 `target.sessionName`、`target.projectPath`。只有声明 `intervention` 且协商成功的 adapter 才能发送 `intervention:"userInput"`，证明用户在该根会话提交了新输入。事件时间必须是真实发生时间，不能用转发时间重放旧介入。工具继续和自动审批仍是普通 running。
 
-反馈事件使用 `{"version":1,"feedback":{...}}`，内容为：`workEnd`、`nativeID`、`requestID`、`revision`、`stoppedAt`（ISO8601，本次停顿开始时间）、`kind`、完整 `title`、完整 `detail`、`questions`。每个问题含 `id`、完整 `prompt`、`options`（每项 `id/title/detail`）、`multiple`、`required`、`allowsText`、`defaults`（选项 ID 数组）。所有字段必须提供；不是短回复的问卷也可以在原生允许时包含文本。审批只能有一个单选问题，选项是原生支持的决定与范围；短回复只有一个允许文本的问题。
+反馈事件使用 `{"version":1,"feedback":{...}}`，内容为：`workEnd`、`nativeID`、`requestID`、`revision`、`stoppedAt`（ISO8601，本次停顿开始时间）、`kind`、完整 `title`、完整 `detail`、`questions`。每个问题含 `id`、完整 `prompt`、`options`（每项 `id/title/detail`）、`multiple`、`required`、`allowsText`、`defaults`（选项 ID 数组）。上述字段必须提供；另可提供 `allowsSupplement`（默认 false，Char 1.3.1 起支持）。它仅用于有选项的问卷，允许保留选项并输入补充文字；`allowsText` 控制是否允许完全自填。未声明时单选与自填仍互斥。插件必须将选项与补充按原生契约转换；审批不允许补充。不是短回复的问卷也可以在原生允许时包含文本。审批只能有一个单选问题，选项是原生支持的决定与范围；短回复只有一个允许文本的问题。
 
-宿主覆盖工作端归属、插件 ID 和进程实例身份。反馈正文与组合答案各最多 256KiB，最多32问题、每问题64选项，其他身份最多1024 UTF-8字节；每进程待取反馈最多64项，router 当前记录及在途身份各最多64项，关闭会话、已查看或插件实例失效时清理。越界、容量不足或无法完整呈现时保留原生跳转，不开放反馈。输入不进入监控日志或形象事件；关闭窗口后的在途记录仅保留请求及提交身份。
+宿主覆盖工作端归属、插件 ID 和进程实例身份。反馈正文与组合答案各最多 256KiB，最多32问题、每问题64选项，其他身份最多1024 UTF-8字节；每进程解码后的待取反馈最多64项，router 当前记录及在途身份各最多64项，关闭会话、已查看或插件实例失效时清理。越界、容量不足或无法完整呈现时保留原生跳转，不开放反馈。输入不进入监控日志或形象事件；关闭窗口后的在途记录仅保留请求及提交身份。
 
 | 方法 | 参数与结果 |
 | --- | --- |
@@ -84,7 +86,7 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 
 - monitor 适配器启用后建立一个进程；ready 才 start。origin 适配器捕获时保留进程以维护 opaque 状态。visit/lifecycle-only 操作按需启动，结束即退出。混合包共享一个适配器进程。
 - 自检可能执行，因此导入可信代码后明确授权运行。进程隔离不提供权限沙箱；适配器有当前用户的文件/进程能力。产品没有自动下载运行时或网络遥测。
-- 每个请求默认超时 3 秒，生命周期 15 秒；超时拒绝该请求，后续可重试。退出/格式错会失败并清理。帧缓冲≤1MiB，待取事件≤4096，过量新事件丢弃，因此不要用协议承载大文件或无限突发流。
+- 每个请求默认超时 3 秒，生命周期 15 秒；超时拒绝该请求，后续可重试。退出/格式错会失败并清理。帧缓冲≤1MiB，解码后的待取事件≤4096、反馈≤64。超量完整记录按原序暂存到仅当前用户可读写的临时文件（每进程≤64MiB，排空或停止后删除，并回收已消费前缀）；继续读取 RPC 回执。宿主排空本轮本地与插件记录后才推进业务时间。暂存损坏、读取/写入失败或超过预算会报告 unavailable 并终止协议实例，保留已解码记录，排空后允许重连；故障恢复不保证重放无法保存的记录。不要用协议承载大文件或无限突发流。
 - 禁用/删除/更新/Char 退出会关闭宿主所属进程。不支持插件自行派生脱离宿主的常驻守护程序；stdin EOF/SIGTERM 后应退出并取消订阅/子进程。
 - 不给每个插件添加高频轮询；事件通过 pipe 推送，宿主沿现有500ms批次取出。当前准确 Hold 的存活/焦点检查共享该调度，不遍历所有客户端。
 - install/update 必须备份并幂等维护自己所属的记录；uninstall 只移除自己的 Hook/资源，保留用户配置、原生会话和其他插件。不自动启动模型或退出工作客户端。配置就绪不等于已运行会话已重载。

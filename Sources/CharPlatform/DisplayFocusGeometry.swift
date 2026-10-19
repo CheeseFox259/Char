@@ -16,10 +16,10 @@ public struct DisplayGeometry: Sendable {
     public init(id: UInt32, bounds: CGRect) { self.id = id; self.bounds = bounds }
 }
 public enum DisplayFocusGeometry {
-    public static func windowBounds(axBounds: CGRect?, processID: Int32, windows: [WindowGeometry]) -> CGRect? {
+    public static func windowBounds(axBounds: CGRect?, processID: Int32, windows: @autoclosure () -> [WindowGeometry]) -> CGRect? {
         if let axBounds, valid(axBounds) { return axBounds }
         // CGWindowList supplies front-to-back order; keep that order within the foreground app.
-        return windows.first { $0.processID == processID && $0.layer == 0 && valid($0.bounds) }?.bounds
+        return windows().first { $0.processID == processID && $0.layer == 0 && valid($0.bounds) }?.bounds
     }
     public static func displayID(for bounds: CGRect, displays: [DisplayGeometry]) -> UInt32? {
         guard valid(bounds) else { return nil }

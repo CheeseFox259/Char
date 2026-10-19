@@ -15,13 +15,32 @@ public struct ForegroundSnapshot: Equatable, Sendable {
     }
 }
 
+/// Fresh geometry for screen following, never an exact navigation/focus proof.
+public struct ForegroundDisplaySnapshot: Sendable {
+    public let processID: Int32
+    public let bounds: CGRect?
+    public let displayID: UInt32?
+    public let observedAt: TimeInterval
+    public init(processID: Int32, bounds: CGRect?, displayID: UInt32?, observedAt: TimeInterval) {
+        self.processID = processID; self.bounds = bounds; self.displayID = displayID; self.observedAt = observedAt
+    }
+}
+
 @MainActor public protocol ApplicationRuntime {
     /// Identity only; callers that do not need a display must not query window geometry.
     func foregroundApplication() -> ForegroundSnapshot?
     func foreground() -> ForegroundSnapshot?
+    func foregroundDisplay() -> ForegroundDisplaySnapshot?
     func isRunning(bundleID: String, processID: Int32) -> Bool
     func hasUniqueRunningInstance(bundleID: String) -> Bool
     func activate(bundleID: String, preferredProcessID: Int32?) async -> Bool
+}
+
+public extension ApplicationRuntime {
+    func foregroundDisplay() -> ForegroundDisplaySnapshot? {
+        foreground().map { ForegroundDisplaySnapshot(processID: $0.processID, bounds: nil,
+            displayID: $0.displayID, observedAt: ProcessInfo.processInfo.systemUptime) }
+    }
 }
 
 @MainActor public protocol TabbitControlling {
@@ -80,6 +99,7 @@ public struct ForegroundSnapshot: Equatable, Sendable {
     }
 
     public func foreground() -> ForegroundSnapshot? { apps.foreground() }
+    public func foregroundDisplay() -> ForegroundDisplaySnapshot? { apps.foregroundDisplay() }
 
     public func tabbitAutomationStatus() -> TabbitAutomationStatus {
         (tabbit as? TabbitAppleScript)?.permissionStatus() ?? .unavailable

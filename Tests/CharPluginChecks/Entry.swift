@@ -9,6 +9,7 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
     @MainActor static func main() async throws {
         try await codexAsyncCardChecks()
         try await feedbackProtocolChecks()
+        try await piFeedbackChecks()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("char-capability-check-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -27,10 +28,20 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
           let result={};
           switch(r.method) {
           case 'hello': result={protocolVersion:config.badVersion?'9':1}; break;
+          case 'burst': case 'wakeBurst': case 'burstExit':
+            for(let index=0;index<9000;index++)
+              console.log(JSON.stringify({version:1,event:{workEnd:process.env.CHAR_WORK_END,nativeID:r.method==='wakeBurst'?'wake-session':String(index),timestamp:new Date(Date.now()+index).toISOString(),state:r.method==='wakeBurst'?(index===8999?'running':'stopped'):(index%2?'running':'stopped'),reason:'question'}}));
+            if(r.method==='burstExit') { console.log(JSON.stringify({version:1,id:r.id,result:{}})); process.stdout.end(()=>process.exit(0)); return; }
+            break;
+          case 'feedbackBurst':
+            for(let index=0;index<129;index++)
+              console.log(JSON.stringify({version:1,feedback:{workEnd:process.env.CHAR_WORK_END,nativeID:'feedback-session',requestID:'feedback-'+index,revision:'1',kind:'shortReply',title:'Reply',detail:'',stoppedAt:new Date().toISOString(),questions:[{id:'answer',prompt:'Answer?',options:[],multiple:false,required:true,allowsText:true,defaults:[]}]}}));
+            break;
+          case 'feedback.check': result={requestID:p.requestID,revision:p.revision,valid:true}; break;
           case 'inspect': result={status:'ready'}; break;
           case 'start':
             for(const [workEnd,isChild] of [[process.env.CHAR_WORK_END,false],['other.client',false],[process.env.CHAR_WORK_END,true]])
-              console.log(JSON.stringify({version:1,event:{workEnd,nativeID:isChild?'child':'root',timestamp:new Date().toISOString(),state:'stopped',reason:'question',isChild,target:{bundleIdentifier:'spoofed.app'}}}));
+              console.log(JSON.stringify({version:1,event:{workEnd,nativeID:isChild?'child':'root',timestamp:new Date().toISOString(),state:'stopped',reason:'question',isChild,target:{bundleIdentifier:'spoofed.app',terminalSessionUUID:'c7598b11de4d4560877a5e3881619aaa',terminalIdentityObserved:true}}}));
             break;
           case 'capture': result={token:'opaque',processID:p.processID}; break;
           case 'check': result={valid:true,active}; break;
@@ -53,12 +64,17 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
         var entry = try store.importPackage(at: source)
         let environment = ["PATH":"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME":root.path]
         let host = CapabilityHost(environment: environment)
+        var wakeCount = 0
+        host.onDataAvailable = { wakeCount += 1 }
         defer { host.stopAll() }
         await host.configure([entry])
         try check(host.health[entry.id]?.status == .ready, "handshake/inspect")
         _ = try await host.request(entry.id, method: "inspect")
         let events = host.drainEvents()
+        try check(wakeCount > 0, "pushed events must wake the host without a polling timer")
+        try check(host.monitoringStartedAt[end].map { began in events.allSatisfy { $0.timestamp >= began.addingTimeInterval(-0.001) } } == true, "monitor start is bound to the live provider before its first snapshot")
         try check(events.count == 2 && events.allSatisfy { $0.key.workEnd == end && $0.target.bundleIdentifier == manifest.bundleIdentifier }, "event identity authority")
+        try check(events.allSatisfy { $0.target.terminalSessionUUID == "c7598b11de4d4560877a5e3881619aaa" && $0.target.terminalIdentityObserved == true }, "capability monitor preserves direct-terminal identity")
         let router = AttentionRouter(startedAt: events.map(\.timestamp).min()!.addingTimeInterval(-1), settings: CharSettings(filterSeconds: 0))
         router.ingest(events); router.advance(to: Date())
         try check(router.snapshot.bubbles.count == 1 && router.snapshot.bubbles.first?.head?.key.nativeID == "root", "new client aggregation/child suppression")
@@ -116,9 +132,69 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
         try check(host.instanceID(entry.id) != originalInstance, "update replaces process generation")
         try store.remove(id: entry.id); await host.configure(store.entries.filter { $0.id == entry.id })
         try check(host.runningProcessIDs.isEmpty, "delete cleanup")
-        let direct = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment)
+        let direct = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment.merging(["CHAR_WORK_END":end.rawValue]) { _, new in new })
         do { _ = try await direct.request("visit",params:["hang":true],timeout:0.1); throw Failure.check("timeout missing") } catch let error as Failure { throw error } catch {}
         _ = try await direct.request("hello")
+        let burst = Task { try await direct.request("burst", timeout: 10) }
+        _ = try await burst.value // RPC replies must pass an undrained event burst.
+        try check(direct.hasPendingData, "queued transitions must block business time advancement")
+        let confirmed = try await direct.request("feedback.check", params: ["requestID":"open-request", "revision":"1"])
+        try check(confirmed["valid"] as? Bool == true && confirmed["requestID"] as? String == "open-request", "event overflow blocked a valid feedback confirmation")
+        var burstEvents: [ObservationEvent] = []
+        for _ in 0..<100 {
+            burstEvents += direct.drainEvents()
+            if burstEvents.count == 9000 { break }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        try check(!direct.hasPendingData, "fully drained transport still reports pending data")
+        try check(burstEvents.map { $0.key.nativeID } == (0..<9000).map(String.init), "transport capacity must preserve all 9000 transitions in order (received \(burstEvents.count))")
+        direct.negotiateInteraction(["extensions":["interaction-v1"], "feedbackKinds":["shortReply"]])
+        let feedbackBurst = Task { try await direct.request("feedbackBurst", timeout: 10) }
+        _ = try await feedbackBurst.value // Feedback capacity must not block protocol replies.
+        var burstFeedback: [InlineFeedbackRequest] = []
+        for _ in 0..<100 {
+            burstFeedback += direct.drainFeedbackRequests()
+            if burstFeedback.count == 129 { break }
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        _ = try await feedbackBurst.value
+        try check(burstFeedback.map(\.requestID) == (0..<129).map { "feedback-\($0)" }, "feedback queue capacity lost requests")
+        _ = try await direct.request("wakeBurst", timeout: 10)
+        let wakeRouter = AttentionRouter(startedAt: Date().addingTimeInterval(-1), settings: CharSettings(filterSeconds: 0))
+        var wakeEventCount = 0
+        repeat {
+            let chunk = direct.drainEvents(); wakeEventCount += chunk.count; wakeRouter.ingest(chunk)
+            if !direct.hasPendingData { wakeRouter.advance(to: Date().addingTimeInterval(20)) }
+            try check(wakeRouter.snapshot.bubbles.flatMap(\.items).isEmpty && wakeRouter.drainEffects().isEmpty, "partial wake batch emitted an intermediate reminder")
+        } while direct.hasPendingData
+        try check(wakeEventCount == 9000, "wake batch lost transitions")
+        let exiting = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment.merging(["CHAR_WORK_END":end.rawValue]) { _, new in new })
+        _ = try await exiting.request("burstExit", timeout: 10)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        var exitedEvents: [ObservationEvent] = []
+        for _ in 0..<100 {
+            exitedEvents += exiting.drainEvents()
+            if !exiting.hasPendingData { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try check(!exiting.hasPendingData, "exited adapter stream never finished draining")
+        try check(exitedEvents.map { $0.key.nativeID } == (0..<9000).map(String.init), "process exit discarded buffered transitions")
+        exiting.stop()
+        let spoolDirectory = root.appendingPathComponent("spool")
+        try fm.createDirectory(at: spoolDirectory, withIntermediateDirectories: true)
+        let damaged = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment.merging(["CHAR_WORK_END":end.rawValue]) { _, new in new },backlogDirectory:spoolDirectory)
+        _ = try await damaged.request("burst", timeout: 10)
+        let spool = try fm.contentsOfDirectory(at: spoolDirectory, includingPropertiesForKeys: nil).first!
+        let truncated = try FileHandle(forWritingTo: spool); try truncated.truncate(atOffset: 0); try truncated.close()
+        let preserved = damaged.drainEvents()
+        try check(preserved.count == 4096 && !damaged.hasPendingData && damaged.failureDetail == "Adapter backlog read failed", "corrupt backlog did not release recovery while preserving decoded events")
+        damaged.stop()
+        let limited = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment.merging(["CHAR_WORK_END":end.rawValue]) { _, new in new },backlogDirectory:spoolDirectory,backlogByteLimit:1024)
+        do { _ = try await limited.request("burst", timeout: 10); throw Failure.check("backlog budget was not enforced") } catch let error as Failure { throw error } catch {}
+        _ = limited.drainEvents(); _ = limited.drainFeedbackRequests()
+        try check(!limited.hasPendingData && limited.failureDetail?.contains("exceeds 1024 bytes") == true, "full backlog blocked provider recovery")
+        limited.stop()
+        try check(try fm.contentsOfDirectory(atPath: spoolDirectory.path).isEmpty, "temporary backlog file survived cleanup")
         do { _ = try await direct.request("visit",params:["malformed":true]); throw Failure.check("invalid frame accepted") } catch let error as Failure { throw error } catch {}
         direct.stop()
         manifest.adapter?.configuration = ["badVersion":"yes"]; try save()

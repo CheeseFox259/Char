@@ -13,6 +13,8 @@ const native = env.CHAR_NATIVE_ROOT;
 const binary = env.CHAR_HOOK_BINARY;
 const events = env.CHAR_HOOK_EVENTS;
 const piDir = configuration.extensionDirectory || join(home, '.pi/agent/extensions/char');
+const piModules = ['observer', 'feedback-bridge', 'custom-requests', 'event-writer'];
+const piFiles = ['index.js', 'index.ts', 'package.json', ...piModules.flatMap(n=>[n+'.mjs',n+'.ts'])];
 const kimiConfig = configuration.settingsFile || join(env.KIMI_CODE_HOME || join(home, '.kimi-code'), 'config.toml');
 const deepPatch = configuration.profilePatch || join(home, '.dsh/profiles/desktop/cordis.patch.yml');
 const text = path => readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
@@ -42,11 +44,11 @@ async function inspect() {
   await stat(binary);
   if (family === 'pi') {
     const marker = JSON.parse(await text(join(piDir, 'package.json')) || '{}');
-    const index = await text(join(piDir, 'index.js'));
-    const source = await text(join(piDir, 'observer.mjs'));
-    const matches = marker.name === 'char-pi-observer' && index.includes(JSON.stringify(binary))
-      && index.includes(JSON.stringify(events)) && source === await text(join(native, 'pi/observer.mjs'))
-      && await text(join(piDir, 'event-writer.mjs')) === await text(join(native, 'native/event-writer.mjs'));
+    const index = await text(join(piDir, 'index.ts'));
+    const modulesMatch = await Promise.all(piModules.map(async name=>
+      await text(join(piDir,name+'.ts')) === (await text(join(native,name === 'event-writer' ? 'native/event-writer.mjs' : 'pi/'+name+'.mjs'))).replaceAll('.mjs','.ts')));
+    const matches = marker.name === 'char-pi-observer' && marker.version === '0.3.2' && index.includes(JSON.stringify(binary))
+      && index.includes(JSON.stringify(events)) && modulesMatch.every(Boolean);
     return { status: matches ? 'ready' : 'notInstalled', detail: matches ? 'Configuration matches; reload existing Pi sessions.' : 'Install or update the Char Pi extension.' };
   }
   if (family === 'kimi') return JSON.parse(await runPython([join(native, 'kimi/install.py'), '--action', 'inspect', '--settings', kimiConfig, '--hook-binary', binary, '--events-file', events]));
@@ -70,11 +72,11 @@ async function mutate(method, params) {
   const uninstall = method === 'uninstall';
   if (uninstall && params.retainSharedIntegration) return { status: 'ready', detail: 'Shared integration retained for another enabled Kimi client.' };
   if (family === 'pi') {
-    await backup(['index.js', 'observer.mjs', 'event-writer.mjs', 'package.json'].map(name => join(piDir, name)));
+    await backup(piFiles.map(name => join(piDir, name)));
     if (uninstall) {
       const marker = JSON.parse(await text(join(piDir, 'package.json')) || '{}');
       if (marker.name === 'char-pi-observer') {
-        for (const name of ['index.js', 'observer.mjs', 'event-writer.mjs', 'package.json']) await unlink(join(piDir, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        for (const name of piFiles) await unlink(join(piDir, name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
       }
     } else await runPython([join(native, 'pi/install.py'), '--extension-dir', piDir, '--hook-binary', binary, '--events-file', events]);
   } else if (family === 'kimi') {

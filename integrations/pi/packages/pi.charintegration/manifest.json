@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 3,
+  "id": "builtin.agent.pi",
+  "name": "pi",
+  "version": "0.3.3",
+  "workEnd": "pi",
+  "clientInterface": "cli",
+  "bundleIdentifier": "dev.warp.Warp-Stable",
+  "icon": "icons/client.png",
+  "adapter": {
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "protocolVersion": 1,
+    "capabilities": [
+      "monitor",
+      "feedback",
+      "intervention",
+      "lifecycle"
+    ],
+    "configuration": {}
+  }
+}

@@ -6,21 +6,25 @@ import CharPlatform
 @MainActor enum BubbleDrawing {
     static func raster(size: NSSize, draw: () -> Void) -> NSImage {
         let scale: CGFloat = CommandLine.arguments.contains("--documentation-export") ? 4 : 2
-        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale),
-                                  pixelsHigh: Int(size.height * scale), bitsPerSample: 8, samplesPerPixel: 4,
-                                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        rep.size = size
+        let width = max(1, Int(size.width * scale)), height = max(1, Int(size.height * scale))
+        // Give Core Animation a standard premultiplied sRGB bitmap. Device-RGB
+        // image reps require another color/alpha conversion when submitted.
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)!
+        context.scaleBy(x: scale, y: scale)
         let previousContext = NSGraphicsContext.current
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         defer {
             NSGraphicsContext.restoreGraphicsState()
             NSGraphicsContext.current = previousContext
         }
-        // rep.size establishes the logical-to-pixel CTM; do not scale twice.
-        NSGraphicsContext.current?.cgContext.clear(CGRect(origin: .zero, size: size))
+        context.clear(CGRect(origin: .zero, size: size))
         draw()
-        let image = NSImage(size: size); image.addRepresentation(rep); image.cacheMode = .never; return image
+        let image = NSImage(cgImage: context.makeImage()!, size: size)
+        image.cacheMode = .never
+        return image
     }
     static func shell(in bounds: NSRect, tint: NSColor) {
         let rect = bounds.insetBy(dx: 2, dy: 2)
@@ -71,17 +75,21 @@ import CharPlatform
     private var lastLayout: LayoutKey?
     private var offset = 0
     private var orbitUntil: TimeInterval = 0
-    private var lastOrbitActive = false
     var orbitOffset: Int { offset }
     var isClockRunning: Bool { clock != nil }
     private var scrollPolicy = CompanionScrollPolicy()
     private var presentation = CompanionPresentation()
     private var occlusionObserver: NSObjectProtocol?
-    private var lastPointer: NSPoint?
+    // Isolated performance replay only; never changes the system pointer.
+    var performancePointer: ((TimeInterval) -> NSPoint)?
+    var performanceFrame: ((TimeInterval) -> Void)?
     var capacity: Int { runtime.appearanceCapacity(for: placement) }
     var canCycle: Bool { runtime.snapshot.bubbles.count > capacity }
     var reducesMotionForDiagnostics: Bool { reducedMotion }
     private(set) var visualOpacity: CGFloat = 1
+    private var growthDates: [WorkEnd: Date] = [:]
+    private var growthUntil = Date.distantPast
+    private var growthNeedsFinalSample = false
     private var overflowArtwork: NSImage?
     private var overflowCount = -1
     private var lastReduced: Bool?
@@ -89,6 +97,17 @@ import CharPlatform
     private let workspaceNotifications = NSWorkspace.shared.notificationCenter
     private var displayOptionsObserver: NSObjectProtocol?
     private var clock: Timer?
+    private var lastAnimationTime: TimeInterval?
+    private struct DesktopGeometry: Equatable {
+        let area: NSRect
+        let window: NSRect
+        let bounds: NSRect
+        let pet: NSRect
+        let placement: PetPlacement
+        let generation: Int
+        let opacity: CGFloat
+    }
+    private var desktopGeometry: DesktopGeometry?
     private let epoch = ProcessInfo.processInfo.systemUptime
     private var placement: PetPlacement = .desktop
     private let scene = CALayer()
@@ -167,6 +186,11 @@ import CharPlatform
     private(set) var refreshCount = 0
     func refresh() {
         refreshCount += 1
+        growthDates = Dictionary(uniqueKeysWithValues: runtime.snapshot.bubbles.compactMap { bubble in
+            bubble.oldestWaiting?.firstNotifiedAt.map { (bubble.workEnd, $0) }
+        })
+        growthUntil = (growthDates.values.max() ?? .distantPast).addingTimeInterval(AttentionFeedback.escalationSeconds)
+        growthNeedsFinalSample = true
         if !presentation.isMoving { placement = runtime.petPlacement }
         layoutVisibleBubbles()
         setAccessibilityLabel(runtime.localized("Agent 气泡，滚动或使用上一组和下一组操作", "Agent orbit, scroll or use next and previous actions to cycle bubbles"))
@@ -177,6 +201,7 @@ import CharPlatform
         pet.setAccessibilityLabel(runtime.snapshot.hold == nil ? runtime.localized("Char 桌宠，当前不可回城", "Char companion, no return origin") : runtime.localized("回城，返回保存的起点，Control+B", "Return to origin, Control+B") + (runtime.snapshot.hold?.anchor.accuracy == .application ? runtime.localized("，应用级降级", ", application fallback") : ""))
         for button in buttons { button.refreshArtwork() }
         pet.refreshPetArtwork()
+        updateBubbleGrowth(force: true)
         configureIdle()
         ensureClock()
     }
@@ -195,7 +220,7 @@ import CharPlatform
         offset = ends.count <= capacity ? 0 : CompanionGeometry.normalizedOffset(offset, count: ends.count)
         let key = LayoutKey(ends: ends, offset: offset, placement: placement, petSize: runtime.petSize, distance: runtime.effectiveBubbleDistance,behavior: runtime.appearanceBehavior)
         guard key != lastLayout else { return }
-        lastLayout = key; lastPointer = nil
+        lastLayout = key
         pet.placement = placement
         let petFrame = CompanionGeometry.petFrame(placement: placement, petSize: runtime.petSize)
         if pet.frame != petFrame { pet.frame = petFrame }
@@ -223,6 +248,7 @@ import CharPlatform
             }
         }
         updateOverflowArtwork()
+        updateBubbleGrowth(force: true)
         setAccessibilityChildren([pet] + buttons.filter { !$0.isHidden })
         applySharedTransform()
     }
@@ -350,7 +376,8 @@ import CharPlatform
         }
         updatePresentation(); ensureClock()
     }
-    private func updatePresentation() {
+    private func updatePresentation(applyTransform: Bool = true) {
+        PerformanceWork.count("presentation_samples")
         let pose = presentation.sample(at: ProcessInfo.processInfo.systemUptime, reduced: reducedMotion)
         if !pet.isDragging, pose.frame != .zero, window?.frame != pose.frame { window?.setFrame(pose.frame, display: true) }
         if placement != pose.placement { placement = pose.placement; lastLayout = nil; layoutVisibleBubbles() }
@@ -358,7 +385,7 @@ import CharPlatform
         pet.edgeRetraction = CGFloat(pose.retraction); pet.clip = pose.clip; pet.clipElapsed = pose.clip == "idle" ? pet.elapsed : pose.clipElapsed
         pet.feedbackElapsed = pose.feedbackElapsed
         if let clip = pose.feedbackClip { pet.feedbackClip = clip }
-        applySharedTransform()
+        if applyTransform { applySharedTransform() }
         updateDesktopClip()
     }
     private func ensureClock() {
@@ -369,23 +396,28 @@ import CharPlatform
         if let clock { RunLoop.main.add(clock, forMode: .common); RunLoop.main.add(clock, forMode: .eventTracking) }
     }
     private func animate() {
-        guard window?.isVisible == true else { return }
+        guard window?.isVisible == true else { lastAnimationTime = nil; return }
         let now = ProcessInfo.processInfo.systemUptime
+        performanceFrame?(now)
+        PerformanceWork.count("input_ticks")
+        let dt = max(0, now - (lastAnimationTime ?? (now - 1 / 60)))
+        lastAnimationTime = now
+        let hoverResponse = CGFloat(CompanionPresentation.smoothingResponse(perFrame: 0.18, elapsed: dt))
+        let gazeResponse = CGFloat(CompanionPresentation.smoothingResponse(perFrame: 0.12, elapsed: dt))
         let reduce = reducedMotion
         pet.elapsed = reduce ? 0 : now - epoch
-        updatePresentation()
+        if presentation.needsSampling || lastReduced != reduce { updatePresentation(applyTransform: false) }
+        else if pet.clip == "idle" { pet.clipElapsed = pet.elapsed }
+        updateDesktopClip()
         updateBubbleGrowth()
         // AppKit hitTest alone does not forward events through a transparent NSWindow.
         if let window {
-            let local = convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-            let orbitActive = now < orbitUntil
-            if local != lastPointer || orbitActive || orbitActive != lastOrbitActive {
-                let desired = hitTest(local) == nil
-                if window.ignoresMouseEvents != desired {
-                    window.ignoresMouseEvents = desired
-                }
-                lastPointer = local
-                lastOrbitActive = orbitActive
+            let local = performancePointer?(now) ?? convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+            // Presentation layers (breathing, growth, feedback, orbit) can move
+            // beneath a stationary pointer. Keep the lightweight input path live.
+            let desired = hitTest(local) == nil
+            if window.ignoresMouseEvents != desired {
+                window.ignoresMouseEvents = desired
             }
             var nearest: GraphicButton?
             var distance: CGFloat = 90
@@ -398,7 +430,7 @@ import CharPlatform
                     if case let .bubble(end) = button.kind { runtime.appearanceEvent(target > 0.5 ? "hoverEnter":"hoverLeave",workEnd: end.rawValue,state: "bubble") }
                 }
                 let oldHover = button.hover
-                button.hover += (target - button.hover) * 0.18
+                button.hover += (target - button.hover) * hoverResponse
                 if abs(button.hover - oldHover) > 0.002 { button.updateHoverRim() }
             }
             if pet.appearanceHovered != pet.containsSurfacePoint(local) {
@@ -406,8 +438,10 @@ import CharPlatform
                 runtime.appearanceEvent(pet.appearanceHovered ? "hoverEnter":"hoverLeave",state: "pet")
             }
             let target = nearest == nil && runtime.appearancePose?.tracking == nil ? NSPoint.zero : NSPoint(x: (local.x - pet.frame.midX) / 80, y: (local.y - pet.frame.midY) / 80)
-            pet.gaze.x += (max(-1, min(1, target.x)) - pet.gaze.x) * 0.12
-            pet.gaze.y += (max(-1, min(1, target.y)) - pet.gaze.y) * 0.12
+            let x = max(-1, min(1, target.x)), y = max(-1, min(1, target.y))
+            pet.gaze.x += (x - pet.gaze.x) * gazeResponse
+            pet.gaze.y += (y - pet.gaze.y) * gazeResponse
+            pet.gazeIsMoving = abs(x - pet.gaze.x) > 0.002 || abs(y - pet.gaze.y) > 0.002
         }
         pet.refreshPetArtwork()
         if lastReduced != reduce { configureIdle() }
@@ -449,14 +483,21 @@ import CharPlatform
         }
         let transform = CGAffineTransform(a: sx, b: 0, c: 0, d: sy,
                                           tx: pivot.x * (1 - sx) + dx, ty: pivot.y * (1 - sy) + dy)
+        guard let sceneLayer,
+              sceneLayer.affineTransform() != transform || sceneLayer.opacity != Float(visualOpacity) else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        sceneLayer?.setAffineTransform(transform)
-        sceneLayer?.opacity = Float(visualOpacity)
+        sceneLayer.setAffineTransform(transform)
+        sceneLayer.opacity = Float(visualOpacity)
         CATransaction.commit()
     }
     private func updateDesktopClip() {
         guard let window, let screen = window.screen else { return }
         let area = screen.visibleFrame
+        let next = DesktopGeometry(area: area, window: window.frame, bounds: bounds, pet: pet.frame,
+            placement: placement, generation: runtime.appearanceGeneration, opacity: visualOpacity)
+        guard desktopGeometry != next else { return }
+        desktopGeometry = next
+        PerformanceWork.count("geometry_checks")
         let rect = NSRect(x: area.minX-window.frame.minX, y: area.minY-window.frame.minY, width: area.width, height: area.height).intersection(bounds)
         if rect != desktopClip { desktopClip = rect; desktopMask.path = CGPath(rect: rect, transform: nil) }
         var center = CGPoint(x:pet.frame.midX,y:pet.frame.midY)
@@ -471,12 +512,15 @@ import CharPlatform
                             petSize:runtime.petSize,center:center,vertical:placement == .left || placement == .right,
                             opacity:Float(visualOpacity))
     }
-    private func updateBubbleGrowth() {
+    private func updateBubbleGrowth(force: Bool = false) {
         let now = Date()
+        guard force || now <= growthUntil || growthNeedsFinalSample else { return }
+        growthNeedsFinalSample = now < growthUntil
+        PerformanceWork.count("growth_checks")
         for button in buttons {
             guard case let .bubble(end) = button.kind else { continue }
-            let scale = button.miniature ? 1 : runtime.snapshot.bubbles.first { $0.workEnd == end }?.scale(at: now) ?? 1
-            if button.setAgeScale(scale) { lastPointer = nil }
+            let scale = button.miniature ? 1 : growthDates[end].map { AttentionFeedback.scale(age: now.timeIntervalSince($0)) } ?? 1
+            _ = button.setAgeScale(scale)
         }
     }
     private func updateOverflowArtwork() {
@@ -505,6 +549,24 @@ import CharPlatform
     var isEnabled = true
     let graphicLayer = CALayer()
     private let textureLayer = CALayer()
+    private let petContentLayer = CALayer()
+    private let petLayers = PetLayers()
+    private static let legacyPetRenderer = ProcessInfo.processInfo.environment["CHAR_LEGACY_PET_RENDERER"] == "1"
+    private let sourceMarkers = [CALayer(), CALayer(), CALayer()]
+    private let navigationMarker = CALayer()
+    private struct MarkerKey: Equatable {
+        let configuration: PetArtworkConfiguration
+        let bundle: String?
+        let value: String?
+    }
+    private var sourceMarkerKey: MarkerKey?
+    private var navigationMarkerKey: MarkerKey?
+    private let petFrames = PetArtworkCache<PetArtworkKey>()
+    private var petFrame: PetArtworkFrame?
+    private var petConfiguration: PetArtworkConfiguration?
+    var petArtworkCacheBytes: Int { petFrames.bytes }
+    var petLayerTextureBytes: Int { petLayers.layer.isHidden ? 0 : petLayers.currentTextureBytes }
+    func releasePetArtworkCache() { petFrames.removeAll() }
     let statusLayer = CALayer()
     private let ageLayer = CALayer()
     private var ageScale: CGFloat = 1
@@ -514,15 +576,30 @@ import CharPlatform
     private let hoverInnerLight = CAShapeLayer()
     private let hoverOuterLight = CAShapeLayer()
     private var externalArtwork = false
-    private var petArtworkKey = ""
-    private var customImageIdentity: ObjectIdentifier?
+    private var petArtworkKey: PetArtworkKey?
+    private var missingPetFrame: (configuration: PetArtworkConfiguration, path: String, retryAt: TimeInterval)?
     private var presentationGeneration = 0
     var renderedWorkEnd: WorkEnd? { if case let .bubble(end) = kind { return end }; return nil }
-    var hasOwnedImage: Bool { textureLayer.contents != nil }
+    var hasOwnedImage: Bool { textureLayer.contents != nil || petContentLayer.contents != nil || !petLayers.layer.isHidden && petLayers.layer.superlayer != nil }
     private(set) var ownedShellImage: CGImage?
     private var renderedImage: CGImage?
-    var artworkCGImage: CGImage? { renderedImage }
-    var artworkPixelData: Data? { renderedImage?.dataProvider?.data as Data? }
+    var artworkCGImage: CGImage? {
+        guard case .pet = kind, !Self.legacyPetRenderer, textureLayer.bounds.width > 0 else { return petFrame?.expanded() ?? renderedImage }
+        return BubbleDrawing.raster(size: textureLayer.bounds.size) {
+            if let context = NSGraphicsContext.current?.cgContext { textureLayer.render(in: context) }
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+    var artworkPixelData: Data? { artworkCGImage?.dataProvider?.data as Data? }
+    /// Independent old raster adapter for bounded development comparisons.
+    func referencePetArtwork() -> CGImage? {
+        guard case .pet = kind, bounds.width > 0 else { return nil }
+        let clip = feedbackElapsed == nil ? self.clip : feedbackClip
+        let image = runtime.customPetImage(clip: clip, elapsed: feedbackElapsed ?? clipElapsed, placement: placement)
+        return BubbleDrawing.raster(size: NSSize(width: bounds.width * 3, height: bounds.height + bounds.width * 2)) {
+            let offset = NSAffineTransform(); offset.translateX(by: bounds.width, yBy: bounds.width); offset.concat()
+            drawPet(custom: image)
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
     var presentationFrame: NSRect {
         let graphic = graphicLayer.presentation() ?? graphicLayer
         guard renderedWorkEnd != nil else { return graphic.frame }
@@ -674,6 +751,7 @@ import CharPlatform
     }
     var responding = false
     var gaze = NSPoint.zero
+    var gazeIsMoving = true
     var appearanceHovered = false
     var hover: CGFloat = 0
     private let hoverRim = CAShapeLayer()
@@ -761,7 +839,7 @@ import CharPlatform
         ageLayer.addSublayer(hoverLayer); hoverLayer.addSublayer(hoverPulseLayer)
         hoverPulseLayer.addSublayer(textureLayer); textureLayer.addSublayer(statusLayer); layer?.addSublayer(graphicLayer)
         let actions: [String: CAAction] = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "transform": NSNull(), "opacity": NSNull()]
-        ageLayer.actions = actions; graphicLayer.actions = actions; textureLayer.actions = actions; statusLayer.actions = actions; hoverLayer.actions = actions
+        ageLayer.actions = actions; graphicLayer.actions = actions; textureLayer.actions = actions; petContentLayer.actions = actions; statusLayer.actions = actions; hoverLayer.actions = actions
         hoverPulseLayer.actions = actions; hoverHalo.actions = actions
         setAccessibilityRole(.button)
         switch kind {
@@ -1019,38 +1097,82 @@ import CharPlatform
         CATransaction.commit()
     }
     func refreshPetArtwork() {
+        PerformanceWork.count("artwork_checks")
         guard case .pet = kind, bounds.width > 0 else { return }
         let imageClip = feedbackElapsed == nil ? clip : feedbackClip
-        let animation = runtime.appearancePose(for: placement)?.clips[imageClip]
-        let frameKey = animation.map { animation -> String in
-            let index = runtime.trackingFrameIndex(clip:imageClip,elapsed:feedbackElapsed ?? clipElapsed,placement:placement)
-            // Object addresses can be reused after LRU eviction. Plain PNG clips
-            // need an authored frame identity too; repeated files still avoid redraw.
-            return animation.trackingFrames == nil ? animation.frames[index]:"\(imageClip)/\(index)"
-        } ?? ""
-        let trackingKey = runtime.appearancePose(for: placement)?.tracking == nil ? "" : "\(Int(gaze.x*20))/\(Int(gaze.y*20))/\(frameKey)"
+        let pose = runtime.appearancePose(for: placement)
+        let animation = pose?.clips[imageClip]
+        let index = runtime.trackingFrameIndex(clip: imageClip, elapsed: feedbackElapsed ?? clipElapsed, placement: placement)
+        let frame = animation.flatMap { $0.frames.isEmpty ? nil : $0.frames[index] }
+        let configuration = PetArtworkConfiguration(generation: runtime.appearanceGeneration,
+            width: bounds.width, height: bounds.height, placement: placement.rawValue)
+        let textureFrame = bounds.insetBy(dx: -bounds.width, dy: -bounds.width)
+        if textureLayer.frame != textureFrame { textureLayer.frame = textureFrame }
+        if !Self.legacyPetRenderer { refreshPetMarkers(configuration: configuration) }
+        let unavailable = missingPetFrame.map { $0.configuration == configuration && $0.path == frame &&
+            ProcessInfo.processInfo.systemUptime < $0.retryAt } ?? false
+        let custom = frame != nil && !unavailable
+        let tracking = custom && pose?.tracking != nil
+        let trackedFrame = custom && animation?.trackingFrames != nil
         let badge = runtime.sourceBadgeAnchor
-        let overlayKey = "\(badge?.id ?? "")/\(badge?.bundleIdentifier ?? "")/\(String(describing: badge?.accuracy))/\(Int(runtime.sourceBadgeOpacity*30))/\(String(describing: runtime.snapshot.navigationFeedback))"
-        if let custom = runtime.customPetImage(clip: imageClip, elapsed: feedbackElapsed ?? clipElapsed,placement: placement) {
-            let identity = ObjectIdentifier(custom)
-            guard identity != customImageIdentity || petArtworkKey != "custom/\(bounds.size)/\(placement)/\(runtime.selectedThemeID)/\(frameKey)/\(trackingKey)/\(overlayKey)" else { return }
-            customImageIdentity = identity; petArtworkKey = "custom/\(bounds.size)/\(placement)/\(runtime.selectedThemeID)/\(frameKey)/\(trackingKey)/\(overlayKey)"
-        } else {
-            let blink = !reducedMotion && elapsed.truncatingRemainder(dividingBy: 5.2) > 5.04
-            let key = "\(bounds.size)/\(placement)/\(Int(gaze.x*30))/\(Int(gaze.y*30))/\(blink)/\(responding)/\(overlayKey)"
-            guard petArtworkKey != key else { return }
-            customImageIdentity = nil; petArtworkKey = key
+        // Stable cyclic idle frames benefit from the existing compact cache.
+        // Motion uses the small independent layers to avoid new gaze composites.
+        let layered = !Self.legacyPetRenderer && custom && (gazeIsMoving || imageClip != "idle" || feedbackElapsed != nil)
+        let key = PetArtworkKey(renderer: custom ? (layered ? .layered : .authored) : .vector, configuration: configuration, frame: frame,
+            trackingClip: trackedFrame ? imageClip : nil, trackingIndex: trackedFrame ? index : nil,
+            gazeX: tracking ? Int(gaze.x*20) : custom ? 0 : Int(gaze.x*30),
+            gazeY: tracking ? Int(gaze.y*20) : custom ? 0 : Int(gaze.y*30),
+            blink: !custom && !reducedMotion && elapsed.truncatingRemainder(dividingBy: 5.2) > 5.04,
+            responding: !custom && responding, badgeID: Self.legacyPetRenderer ? badge?.id : nil,
+            badgeBundle: Self.legacyPetRenderer ? badge?.bundleIdentifier : nil,
+            badgeAccuracy: Self.legacyPetRenderer ? badge?.accuracy.rawValue : nil,
+            badgeOpacity: Self.legacyPetRenderer ? Int(runtime.sourceBadgeOpacity*30) : 0,
+            navigation: Self.legacyPetRenderer ? runtime.snapshot.navigationFeedback?.rawValue : nil)
+        // Continuous pose/pointer animation remains 60Hz. Asset lookup, image
+        // decoding and composition run only when the authored picture changes.
+        guard petArtworkKey != key else { return }
+        let customImage = custom ? frame.flatMap { runtime.appearanceAsset($0) } : nil
+        if custom, customImage == nil, let frame {
+            // Cache transient unavailability too, but retain animated vector
+            // fallback and retry recovery without a 60Hz failed disk lookup.
+            missingPetFrame = (configuration, frame, ProcessInfo.processInfo.systemUptime + 0.5)
+            refreshPetArtwork(); return
         }
-        renderedImage = autoreleasepool {
-            let padding = bounds.width
-            let image = BubbleDrawing.raster(size: NSSize(width: bounds.width+padding*2, height: bounds.height+padding*2)) {
-                let offset = NSAffineTransform(); offset.translateX(by: padding, yBy: padding); offset.concat()
-                drawPet()
+        petArtworkKey = key
+        if configuration != petConfiguration { petFrames.removeAll(); petConfiguration = configuration }
+        if layered, let customImage {
+            petContentLayer.contents = nil; petFrame = nil; renderedImage = nil
+            if petLayers.layer.superlayer == nil { textureLayer.insertSublayer(petLayers.layer, at: 0) }
+            petLayers.layer.isHidden = false
+            let padding = bounds.width, size = runtime.customPetSize
+            let anchor = runtime.customPetAnchor(for: placement)
+            let rect = CGRect(x: padding + bounds.midX - anchor.x * size.width,
+                y: padding + bounds.midY - anchor.y * size.height, width: size.width, height: size.height)
+            petLayers.update(body: customImage, pose: pose, imageRect: rect, canvas: textureLayer.bounds,
+                gaze: gaze, frame: animation?.trackingFrames?[index],
+                rotation: pose?.rotation ?? CompanionPlayback.edgeRotation(placement: placement), placement: placement, runtime: runtime)
+            return
+        }
+        petLayers.hideAndReleaseTextures()
+        let composite = petFrames.frame(key: key) {
+            autoreleasepool {
+                PerformanceWork.count("composites")
+                let padding = bounds.width
+                let image = BubbleDrawing.raster(size: NSSize(width: bounds.width+padding*2, height: bounds.height+padding*2)) {
+                    let offset = NSAffineTransform(); offset.translateX(by: padding, yBy: padding); offset.concat()
+                    drawPet(custom: customImage, markers: Self.legacyPetRenderer)
+                }
+                return image.cgImage(forProposedRect:nil,context:nil,hints:nil)!
             }
-            return image.cgImage(forProposedRect:nil,context:nil,hints:nil)
         }
+        petFrame = composite; renderedImage = nil
+        // Keep idle deformation around the same full-canvas pivot. Only this
+        // child uploads the compact image; cropping cannot move the pet anchor.
+        if petContentLayer.superlayer == nil { textureLayer.insertSublayer(petContentLayer, at: 0) }
         textureLayer.frame = bounds.insetBy(dx: -bounds.width, dy: -bounds.width)
-        textureLayer.contents = renderedImage
+        textureLayer.contents = nil
+        petContentLayer.frame = composite.layerFrame(in: textureLayer.bounds)
+        petContentLayer.contents = composite.image
     }
     func configureIdle(reduced: Bool) {
         reducedMotion = reduced; updateHoverRim()
@@ -1065,7 +1187,7 @@ import CharPlatform
         group.repeatCount = .infinity; group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         textureLayer.add(group, forKey: "idle")
     }
-    private func drawPet() {
+    private func drawPet(custom: NSImage?, markers: Bool = true) {
         let reduce = reducedMotion
         let pulse = 0.0
         let idleBounce = 0.0
@@ -1073,7 +1195,6 @@ import CharPlatform
         NSGraphicsContext.saveGraphicsState()
         let transform = NSAffineTransform()
         let imageClip = feedbackElapsed == nil ? clip : feedbackClip
-        let custom = runtime.customPetImage(clip: imageClip, elapsed: feedbackElapsed ?? clipElapsed,placement: placement)
         // The manifest anchor lands at the stable pet center and is the deformation pivot.
         let anchor = NSPoint(x: bounds.midX, y: bounds.midY)
         transform.translateX(by: anchor.x, yBy: anchor.y)
@@ -1118,6 +1239,7 @@ import CharPlatform
             }
         }
         NSGraphicsContext.restoreGraphicsState()
+        guard markers else { return }
         let badgeScale = bounds.width / 76
         NSGraphicsContext.saveGraphicsState()
         let badgeTransform = NSAffineTransform(); badgeTransform.scaleX(by: badgeScale, yBy: badgeScale); badgeTransform.concat()
@@ -1143,6 +1265,58 @@ import CharPlatform
             symbol(NavigationPresentation.unavailableSymbol, in: NSRect(x: 55, y: 53, width: 18, height: 18), color: .systemRed)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+    private func refreshPetMarkers(configuration: PetArtworkConfiguration) {
+        let badge = runtime.sourceBadgeAnchor
+        let sourceKey = MarkerKey(configuration: configuration, bundle: badge?.bundleIdentifier, value: badge?.accuracy.rawValue)
+        let feedback = runtime.snapshot.navigationFeedback
+        let navigationKey = MarkerKey(configuration: configuration, bundle: nil, value: feedback?.rawValue)
+        let opacity = Float(runtime.sourceBadgeOpacity)
+        guard sourceKey != sourceMarkerKey || navigationKey != navigationMarkerKey || sourceMarkers[0].opacity != opacity else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        func render(_ target: CALayer, rect: CGRect, draw: () -> Void) {
+            if target.superlayer == nil { textureLayer.addSublayer(target) }
+            let scale = bounds.width / 76, padding = bounds.width
+            let visible = CGRect(x: padding + rect.minX * scale, y: padding + rect.minY * scale,
+                                 width: rect.width * scale, height: rect.height * scale)
+            let x = floor(visible.minX * 2) / 2, y = floor(visible.minY * 2) / 2
+            let frame = CGRect(x: x, y: y, width: ceil(visible.maxX * 2) / 2 - x, height: ceil(visible.maxY * 2) / 2 - y)
+            let image = BubbleDrawing.raster(size: frame.size) {
+                let transform = NSAffineTransform()
+                transform.translateX(by: padding - x, yBy: padding - y); transform.scaleX(by: scale, yBy: scale); transform.concat()
+                draw()
+            }
+            target.frame = frame; target.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            PerformanceWork.count("marker_rasters")
+        }
+        if sourceKey != sourceMarkerKey {
+            sourceMarkerKey = sourceKey
+            if let badge {
+                render(sourceMarkers[0], rect: CGRect(x: 51, y: 8, width: 23, height: 23)) {
+                    NSColor.white.setFill(); NSBezierPath(ovalIn: NSRect(x: 51, y: 8, width: 23, height: 23)).fill()
+                }
+                sourceIconBundle = badge.bundleIdentifier
+                sourceIcon = runtime.demo ? NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill", accessibilityDescription: nil)
+                    : NSWorkspace.shared.urlForApplication(withBundleIdentifier: badge.bundleIdentifier).flatMap { DecodedImageCache.thumbnail(NSWorkspace.shared.icon(forFile: $0.path), maxPixels: 64) }
+                render(sourceMarkers[1], rect: CGRect(x: 54, y: 11, width: 17, height: 17)) { sourceIcon?.draw(in: NSRect(x: 54, y: 11, width: 17, height: 17)) }
+                if badge.accuracy == .application {
+                    render(sourceMarkers[2], rect: CGRect(x: 5, y: 8, width: 16, height: 16)) { symbol(NavigationPresentation.applicationSymbol, in: NSRect(x: 5, y: 8, width: 16, height: 16), color: .systemOrange) }
+                } else { sourceMarkers[2].contents = nil }
+            } else { sourceMarkers.forEach { $0.contents = nil }; sourceIcon = nil; sourceIconBundle = nil }
+        }
+        // The old vector disc honors context alpha; NSImage/SF Symbol draws
+        // use fraction=1. Preserve that distinction and the original overlap.
+        if sourceMarkers[0].opacity != opacity { sourceMarkers[0].opacity = opacity }
+        if navigationKey != navigationMarkerKey {
+            navigationMarkerKey = navigationKey
+            if let feedback {
+                render(navigationMarker, rect: CGRect(x: 55, y: 53, width: 18, height: 18)) {
+                    let name = feedback == .exact ? NavigationPresentation.exactSymbol : feedback == .fallback ? NavigationPresentation.applicationSymbol : NavigationPresentation.unavailableSymbol
+                    symbol(name, in: NSRect(x: 55, y: 53, width: 18, height: 18), color: feedback == .exact ? .systemGreen : feedback == .fallback ? .systemOrange : .systemRed)
+                }
+            } else { navigationMarker.contents = nil }
+        }
     }
     private func drawBubbleContent(_ end: WorkEnd) {
         let bounds = NSRect(x: 0, y: 0, width: 44, height: 44)

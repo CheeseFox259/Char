@@ -3,6 +3,16 @@ import CoreGraphics
 import CharCore
 
 func companionPresentationChecks() throws {
+    for perFrame in [0.18, 0.12] {
+        var reference = 0.0
+        for _ in 0..<60 { reference += (1 - reference) * perFrame }
+        for rate in [30, 60, 120] {
+            var actual = 0.0
+            for _ in 0..<rate { actual += (1 - actual) * CompanionPresentation.smoothingResponse(perFrame: perFrame, elapsed: 1 / Double(rate)) }
+            try check(abs(actual - reference) < 1e-12, "time-based smoothing changed the original one-second response at \(rate)Hz")
+        }
+        try check(CompanionPresentation.smoothingResponse(perFrame: perFrame, elapsed: 0) == 0, "paused clock advanced smoothing")
+    }
     struct VisibilityRecord: Decodable { let time: Double; let event: String; let visible: Bool }
     let traceURL = Bundle.module.url(forResource:"space-visibility-20261008",withExtension:"json",subdirectory:"Fixtures")!
     let records = try JSONDecoder().decode([VisibilityRecord].self,from:Data(contentsOf:traceURL))

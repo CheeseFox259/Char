@@ -1,3 +1,15 @@
+# 0.7.0 当前契约（2026-10-13）
+
+Desktop **26.1007.30912 (20156)**，本地标准库适配器。同一 owner、原始请求／轮次／item 和接收证据仍是提交条件。下面较早版本记录为历史取证，其开发门槛不代表当前配置。
+
+- `item/fileChange/requestApproval` 的整数 ID 与 startedAtMs、原 turn/item，对应活跃 `fileChange.changes` 中完整 path/kind/diff。新增／删除／修改／移动均原样展示；grantRoot、未知字段、过大正文整体回原生。revision 同时绑定 native 请求及完整表单，diff 变化使旧答失效。超大单项 diff 跳过投影，不断开监控。
+- `thread-follower-file-approval-decision` 转交原整数 requestId，单次 accept/decline/cancel。和命令路径共用 owner 日志身份、原方法的精确决定及 no-op 否决／顺序屏障，通用 ok 不算 accepted。
+- 已知 `item/permissions/requestApproval` 默认开放已知本地 turn／拒绝，移除隔离会话开关；完整 typed permissionRequest 完成回执必须匹配范围，网络 strictAutoReview 保留，未知别名／持久范围不开放。
+- 原生 UUID 路由 `codex://threads/<UUID>` 使用指定 bundle 打开。当前没有经核实的准确键盘焦点查询，因此 visit 返回 fallback，不声明 sessionFocus/origin。
+- 本轮真实 Luna max 问卷接收已通过；文件审批与额外 profile 的实际原生收发未验收。Luna 当前无原生文件审批工具，未执行文件操作或改变策略来造请求。
+
+---
+
 # Codex Desktop 反馈事实
 
 ## 0.5.0：原生权限申请适配（2026-10-13）

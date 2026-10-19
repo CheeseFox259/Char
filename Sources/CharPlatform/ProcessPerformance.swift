@@ -12,6 +12,14 @@ public struct ProcessPerformanceSample: Sendable {
         self.processID = processID; self.started = started; self.timestamp = timestamp
         self.cpuSeconds = cpuSeconds; self.residentBytes = residentBytes; self.physicalFootprintBytes = physicalFootprintBytes
     }
+    private static let secondsPerTick: Double = {
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        return Double(timebase.numer) / Double(timebase.denom) / 1e9
+    }()
+    public static func cpuSeconds(userTicks: UInt64, systemTicks: UInt64) -> Double {
+        (Double(userTicks) + Double(systemTicks)) * secondsPerTick
+    }
     public static func read(_ pid: Int32) -> Self? {
         guard pid > 0 else { return nil }
         var info = rusage_info_v2()
@@ -20,7 +28,7 @@ public struct ProcessPerformanceSample: Sendable {
         }
         guard status == 0 else { return nil }
         return Self(processID: pid,started: info.ri_proc_start_abstime,timestamp: ProcessInfo.processInfo.systemUptime,
-                    cpuSeconds: (Double(info.ri_user_time)+Double(info.ri_system_time))/1_000_000_000,residentBytes: info.ri_resident_size,physicalFootprintBytes:info.ri_phys_footprint)
+                    cpuSeconds: cpuSeconds(userTicks: info.ri_user_time, systemTicks: info.ri_system_time),residentBytes: info.ri_resident_size,physicalFootprintBytes:info.ri_phys_footprint)
     }
 }
 

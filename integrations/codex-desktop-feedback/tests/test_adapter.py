@@ -1,5 +1,6 @@
 import json
 import copy
+from contextlib import closing
 import os
 from pathlib import Path
 import queue
@@ -50,6 +51,7 @@ class Broker:
         self.command_receipt = True; self.command_receipt_override = None; self.command_renderer = "1"
         self.command_noop = False; self.command_fence = True; self.command_anchor = True
         self.command_fence_renderer = "1"; self.command_late_receipt = False; self.command_rotate = False
+        self.pending_snapshot_before_receipt = False
         self.parent = None; self.wrong_method = False; self.snapshot_delay = 0; self.next_request = None
         self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
 
@@ -91,6 +93,7 @@ class Broker:
                                        "error": "Cannot read properties of undefined (reading 'length')"})
                             continue
                         result = {"result": {"turnId": "turn-7"}}
+                        if self.pending_snapshot_before_receipt: self.snapshot()
                         if not self.ack_only:
                             receipt = {"type": "steeringUserMessage", "id": "native-user-message", "status": self.async_receipt_status,
                                        "clientUserMessageId": self.async_receipt_client or value["params"]["clientUserMessageId"], "input": value["params"]["input"]}
@@ -136,7 +139,7 @@ class Broker:
                                     "type": "patches", "baseRevision": self.revision-1, "revision": self.revision, "patches": [
                                         {"op": "add", "path": receipt_path, "value": self.permission_receipt},
                                         {"op": "replace", "path": ["requests"], "value": self.requests}]}}})
-                    if method == "thread-follower-command-approval-decision":
+                    if method in {"thread-follower-command-approval-decision", "thread-follower-file-approval-decision"}:
                         result = {"ok": True}
                         fence = isinstance(value["params"]["requestId"], str) and value["params"]["requestId"].startswith(("char-approval-receipt-", "char-approval-anchor-"))
                         if fence:
@@ -151,7 +154,7 @@ class Broker:
                         if not fence and not self.ack_only:
                             if self.command_receipt and not self.command_late_receipt:
                                 with self.command_log.open("a") as log:
-                                    log.write('2026-10-13T11:19:03.147Z info [electron-message-handler] Sending server response id=728 method=item/commandExecution/requestApproval rendererWebContentsId='+self.command_renderer+' rendererWindowId=1 response='+json.dumps({"decision": self.command_receipt_override or value["params"]["decision"]})+'\n')
+                                    log.write('2026-10-13T11:19:03.147Z info [electron-message-handler] Sending server response id=728 method='+self.requests[0]['method']+' rendererWebContentsId='+self.command_renderer+' rendererWindowId=1 response='+json.dumps({"decision": self.command_receipt_override or value["params"]["decision"]})+'\n')
                                     if self.command_noop:
                                         log.write('2026-10-13T11:19:03.147Z error [electron-message-handler] Request not found rendererWebContentsId=1 rendererWindowId=1 requestId=728\n')
                             if self.command_rotate:
@@ -181,12 +184,13 @@ class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.path = Path(self.temp.name) / "ipc.sock"
         self.broker = Broker(self.path)
-        with sqlite3.connect(str(Path(self.temp.name) / "state_1.sqlite")) as database:
+        with closing(sqlite3.connect(str(Path(self.temp.name) / "state_1.sqlite"))) as database, database:
             database.execute("CREATE TABLE threads(id TEXT, updated_at INTEGER, archived INTEGER, originator TEXT, source TEXT)")
             database.execute("INSERT INTO threads VALUES(?,1,0,'Codex Desktop','vscode')", (THREAD,))
         config = {"socketPath": str(self.path), "codexRoot": self.temp.name,
                   "desktopLogRoot": self.temp.name,
                   "permissionVerification": "true", "conversationIDs": THREAD}
+        if self._testMethodName == "test_production_permission_profile_is_available_without_verification_switch": config.pop("permissionVerification")
         env = dict(os.environ, CHAR_PLUGIN_ID="builtin.agent.codexDesktop", CHAR_WORK_END="codexDesktop",
                    CHAR_PLUGIN_CONFIG=json.dumps(config))
         if self._testMethodName == "test_slow_log_check_does_not_block_native_end_event":
@@ -514,6 +518,65 @@ class AdapterTests(unittest.TestCase):
         params.update(submissionID="command-expanded", answers={"decision": {"selected": ["accept"]}})
         self.assertEqual(self.request("feedback.submit", params)["result"]["status"], "expired")
         self.assertEqual(self.broker.submit_count, 0)
+
+    def test_same_pending_question_snapshot_does_not_invalidate_submission(self):
+        params = self.open_async_question()
+        self.broker.pending_snapshot_before_receipt = True
+        params.update(submissionID="same-pending", answers={'["request_user_input_async","call-async",0]': {"selected": ["0"]}})
+        self.assertEqual(self.request("feedback.submit", params)["result"]["status"], "accepted")
+
+    def test_file_approval_shows_exact_patch_and_dispatches_original_request(self):
+        self.broker.requests = [{"id": 728, "method": "item/fileChange/requestApproval", "params": {
+            "threadId": THREAD, "turnId": "turn-7", "itemId": "file-9", "startedAtMs": 1791890343000, "reason": "Write a greeting"}}]
+        self.broker.history = {"history": {"entitiesByKey": {"turn:turn-7": {"turnId": "turn-7", "status": "inProgress", "items": [
+            {"id": "file-9", "type": "fileChange", "status": "inProgress", "changes": [
+                {"path": "/tmp/char-file-check.txt", "kind": {"type": "add"}, "diff": "+hello char"}]}]}}}}
+        self.request("hello"); self.request("inspect"); self.request("start")
+        feedback = self.receive(lambda frame: "feedback" in frame)["feedback"]
+        self.assertIn("+hello char", feedback["questions"][0]["prompt"])
+        params = {key: feedback[key] for key in ["nativeID", "requestID", "revision"]}
+        params.update(submissionID="file-accept", answers={"decision": {"selected": ["accept"]}})
+        self.assertEqual(self.request("feedback.submit", params)["result"]["status"], "accepted")
+        self.assertEqual(self.broker.last_answer["requestId"], 728)
+        self.assertEqual(self.broker.last_answer["decision"], "accept")
+
+    def test_large_file_diff_remains_an_approval_reminder_without_disconnect(self):
+        self.broker.requests = [{"id": 729, "method": "item/fileChange/requestApproval", "params": {"threadId": THREAD, "turnId": "turn-7", "itemId": "file-large", "startedAtMs": 1791890343000}}]
+        self.broker.history = {"history": {"entitiesByKey": {"turn:turn-7": {"turnId": "turn-7", "status": "inProgress", "items": [{"id": "file-large", "type": "fileChange", "status": "inProgress", "changes": [{"path": "/tmp/large.txt", "kind": {"type": "add"}, "diff": "large patch"*100000}]}]}}}}
+        self.request("hello"); self.request("inspect"); self.request("start")
+        event = self.receive(lambda f: "event" in f)["event"]
+        self.assertEqual(event["reason"], "approval")
+        self.assertFalse(any("feedback" in f for f in self.seen))
+        self.assertEqual(self.request("inspect")["result"]["status"], "ready")
+
+    def open_file_approval(self):
+        self.broker.requests = [{"id": 730, "method": "item/fileChange/requestApproval", "params": {
+            "threadId": THREAD, "turnId": "turn-7", "itemId": "file-stale", "startedAtMs": 1791890343000}}]
+        self.broker.history = {"history": {"entitiesByKey": {"turn:turn-7": {"turnId": "turn-7", "status": "inProgress", "items": [
+            {"id": "file-stale", "type": "fileChange", "status": "inProgress", "changes": [
+                {"path": "/tmp/file-stale.txt", "kind": {"type": "add"}, "diff": "+original"}]}]}}}}
+        self.request("hello"); self.request("inspect"); self.request("start")
+        feedback = self.receive(lambda f: "feedback" in f)["feedback"]
+        return {key: feedback[key] for key in ["nativeID", "requestID", "revision"]}
+
+    def test_changed_file_diff_rejects_old_approval_before_dispatch(self):
+        params = self.open_file_approval()
+        self.broker.history["history"]["entitiesByKey"]["turn:turn-7"]["items"][0]["changes"][0]["diff"] = "+different"
+        params.update(submissionID="stale-file", answers={"decision": {"selected": ["accept"]}})
+        self.assertEqual(self.request("feedback.submit", params)["result"]["status"], "expired")
+        self.assertEqual(self.broker.submit_count, 0)
+
+    def test_expanded_file_grant_rejects_old_approval_before_dispatch(self):
+        params = self.open_file_approval()
+        self.broker.requests[0]["params"]["grantRoot"] = "/tmp"
+        params.update(submissionID="expanded-file", answers={"decision": {"selected": ["accept"]}})
+        self.assertEqual(self.request("feedback.submit", params)["result"]["status"], "expired")
+        self.assertEqual(self.broker.submit_count, 0)
+
+    def test_production_permission_profile_is_available_without_verification_switch(self):
+        self.broker.requests = [copy.deepcopy(PERMISSION)]
+        self.request("hello"); self.request("inspect"); self.request("start")
+        self.assertEqual(self.receive(lambda f: "feedback" in f)["feedback"]["kind"], "approval")
 
     def test_permission_approval_preserves_grant_and_turn_scope_once(self):
         params = self.open_permission()

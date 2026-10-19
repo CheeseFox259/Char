@@ -53,9 +53,10 @@ public final class LocalObservationPoller {
     }
 
     private func baseline(source wanted: Source) {
-        for (url, source) in files() where source == wanted {
-            let metadata = fileMetadata(url)
-            cursors[url.path] = Cursor(offset: metadata?.size ?? 0,
+        for file in files() where file.source == wanted {
+            let url = file.url, source = file.source
+            let metadata = fileMetadata(file.path)
+            cursors[file.path] = Cursor(offset: metadata?.size ?? 0,
                 identity: metadata?.identity,
                 codexSession: source == .codex ? ObservationClassifier.codexMetadata(in: url) : nil)
         }
@@ -71,12 +72,13 @@ public final class LocalObservationPoller {
     public func start() {
         cursors.removeAll()
         lastEvents.removeAll()
-        for (url, source) in files() {
-            let metadata = fileMetadata(url)
+        for file in files() {
+            let url = file.url, source = file.source
+            let metadata = fileMetadata(file.path)
             let size = metadata?.size ?? 0
             let identity = metadata?.identity
             let session = source == .codex ? ObservationClassifier.codexMetadata(in: url) : nil
-            cursors[url.path] = Cursor(offset: size, identity: identity, codexSession: session)
+            cursors[file.path] = Cursor(offset: size, identity: identity, codexSession: session)
         }
         if !enabledWorkEnds.isDisjoint(with: [.kimiCLI, .kimiDesktop]) { kimiPoller?.start() }
         started = true
@@ -87,11 +89,12 @@ public final class LocalObservationPoller {
         hasPendingData = false
         var events: [ObservationEvent] = []
         var kimiRecords: [KimiHookRecord] = []
-        for (url, source) in files() {
-            guard let metadata = fileMetadata(url) else { continue }
+        for file in files() {
+            let url = file.url, source = file.source
+            guard let metadata = fileMetadata(file.path) else { continue }
             let size = metadata.size
             let identity = metadata.identity
-            var cursor = cursors[url.path] ?? Cursor(offset: 0, identity: identity, codexSession: nil)
+            var cursor = cursors[file.path] ?? Cursor(offset: 0, identity: identity, codexSession: nil)
             if size < cursor.reader.offset || (cursor.reader.identity != nil && identity != cursor.reader.identity) {
                 cursor = Cursor(offset: 0, identity: identity, codexSession: nil)
             }
@@ -101,9 +104,9 @@ public final class LocalObservationPoller {
                 for lineData in records {
                     switch source {
                     case .claude:
-                        if let event = ObservationClassifier.claude(lineData, sourcePath: url.path) { events.append(event) }
+                        if let event = ObservationClassifier.claude(lineData, sourcePath: file.path) { events.append(event) }
                     case .codex:
-                        let result = ObservationClassifier.codex(lineData, sourcePath: url.path,
+                        let result = ObservationClassifier.codex(lineData, sourcePath: file.path,
                                                                  session: cursor.codexSession,
                                                                  pendingQuestionCallIDs: cursor.pendingQuestionCallIDs)
                         cursor.codexSession = result.session
@@ -119,7 +122,7 @@ public final class LocalObservationPoller {
                     }
                 }
             } catch { /* Retry unread bytes on the next poll. */ }
-            cursors[url.path] = cursor
+            cursors[file.path] = cursor
         }
         if !enabledWorkEnds.isDisjoint(with: [.kimiCLI, .kimiDesktop]) {
             events.append(contentsOf: kimiPoller?.poll(hookRecords: kimiRecords) ?? [])
@@ -142,26 +145,41 @@ public final class LocalObservationPoller {
 
     // Only byte length and inode are needed for append/truncate/replace cursors.
     // FileManager's broad attribute dictionary also reads extended attributes.
-    private func fileMetadata(_ url: URL) -> (size: UInt64, identity: NSNumber)? {
+    private func fileMetadata(_ path: String) -> (size: UInt64, identity: NSNumber)? {
         var value = stat()
-        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return stat(path, &value)
-        }
+        let result = path.withCString { stat($0, &value) }
         guard result == 0, value.st_size >= 0 else { return nil }
         return (UInt64(value.st_size), NSNumber(value: value.st_ino))
     }
 
     private enum Source { case claude, codex, hook }
 
-    private func files() -> [(URL, Source)] {
-        var result: [(URL, Source)] = []
-        for (index, source) in [(claudeIndex, Source.claude), (codexIndex, Source.codex)] {
-            if source == .claude && !enabledWorkEnds.contains(.claudeCode) { continue }
-            if source == .codex && enabledWorkEnds.isDisjoint(with: [.codexCLI, .codexDesktop]) { continue }
-            result.append(contentsOf: index.files().map { ($0, source) })
-        }
-        if !enabledWorkEnds.isEmpty, let hookEventsFile { result.append((hookEventsFile, .hook)) }
-        return result.sorted { $0.0.path < $1.0.path }
+    private struct JournalFile {
+        let url: URL
+        let path: String
+        let source: Source
+        init(_ url: URL, _ source: Source) { self.url = url; self.path = url.path; self.source = source }
+    }
+    private struct FileListKey: Equatable {
+        let claude: UInt64
+        let codex: UInt64
+        let enabled: Set<WorkEnd>
+    }
+    private var fileListKey: FileListKey?
+    private var cachedFiles: [JournalFile] = []
+    public private(set) var fileListBuildCount = 0
+
+    private func files() -> [JournalFile] {
+        // Directory discovery still runs every poll. Only aggregation/sorting is
+        // revision-based; every known file still checks append/replace immediately.
+        let claude = enabledWorkEnds.contains(.claudeCode) ? claudeIndex.files() : []
+        let codex = enabledWorkEnds.isDisjoint(with: [.codexCLI, .codexDesktop]) ? [] : codexIndex.files()
+        let key = FileListKey(claude: claudeIndex.fileListRevision, codex: codexIndex.fileListRevision, enabled: enabledWorkEnds)
+        guard key != fileListKey else { return cachedFiles }
+        var result = claude.map { JournalFile($0, .claude) } + codex.map { JournalFile($0, .codex) }
+        if !enabledWorkEnds.isEmpty, let hookEventsFile { result.append(JournalFile(hookEventsFile, .hook)) }
+        cachedFiles = result.sorted { $0.path < $1.path }
+        fileListKey = key; fileListBuildCount += 1
+        return cachedFiles
     }
 }

@@ -7,8 +7,8 @@ import sys
 root = Path(__file__).resolve().parent.parent
 expected = root / 'integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration'
 actual = Path(sys.argv[1]) / 'Contents/Resources/Integrations/codex-desktop-feedback.charintegration'
-files = {'manifest.json', 'adapter.py', 'transport.py', 'async_questions.py',
-         'permissions.py', 'command_approvals.py', 'icons/client.png'}
+files = {'manifest.json', 'adapter.py', 'transport.py', 'char_adapter_runtime.py', 'async_questions.py',
+         'permissions.py', 'command_approvals.py', 'file_approvals.py', 'icons/client.png'}
 for package in (expected, actual):
     found = {str(p.relative_to(package)) for p in package.rglob('*') if p.is_file()}
     if found != files or any(p.is_symlink() for p in package.rglob('*')):
@@ -17,8 +17,25 @@ for name in files:
     if (expected / name).read_bytes() != (actual / name).read_bytes():
         raise SystemExit(f'Bundled runtime differs: {name}')
 manifest = json.loads((actual / 'manifest.json').read_text())
-if (manifest['id'], manifest['workEnd'], manifest['version']) != ('builtin.agent.codexDesktop', 'codexDesktop', '0.6.0'):
+if (manifest['id'], manifest['workEnd'], manifest['version']) != ('builtin.agent.codexDesktop', 'codexDesktop', '0.7.1'):
     raise SystemExit('Incorrect default Codex identity/version')
-if set(manifest['adapter']['capabilities']) != {'monitor', 'feedback'} or manifest['adapter']['configuration'] != {}:
+if set(manifest['adapter']['capabilities']) != {'monitor', 'feedback', 'visit'} or manifest['adapter']['configuration'] != {}:
     raise SystemExit('Unexpected default feedback capabilities/configuration')
-print('Bundled Codex: canonical 0.6.0, exact runtime bytes, empty production configuration passed')
+print('Bundled Codex: canonical 0.7.1, exact runtime bytes, empty production configuration passed')
+
+pi_expected = root / 'integrations/pi/packages/pi.charintegration'
+pi_actual = Path(sys.argv[1]) / 'Contents/Resources/Integrations/pi.charintegration'
+pi_files = {'manifest.json', 'adapter.py', 'observer.mjs', 'feedback-bridge.mjs', 'custom-requests.mjs', 'install.py', 'char_adapter_runtime.py', 'event-writer.mjs', 'icons/client.png'}
+for package in (pi_expected, pi_actual):
+    found = {str(p.relative_to(package)) for p in package.rglob('*') if p.is_file()}
+    if found != pi_files or any(p.is_symlink() for p in package.rglob('*')):
+        raise SystemExit(f'Unexpected pi runtime content: {package}')
+for name in pi_files:
+    if (pi_expected / name).read_bytes() != (pi_actual / name).read_bytes():
+        raise SystemExit(f'Bundled pi runtime differs: {name}')
+manifest = json.loads((pi_actual / 'manifest.json').read_text())
+if (manifest['id'], manifest['workEnd'], manifest['version']) != ('builtin.agent.pi', 'pi', '0.3.3'):
+    raise SystemExit('Incorrect default pi identity/version')
+if set(manifest['adapter']['capabilities']) != {'monitor', 'feedback', 'intervention', 'lifecycle'} or manifest['adapter']['configuration'] != {}:
+    raise SystemExit('Unexpected pi capabilities/configuration')
+print('Bundled pi: canonical 0.3.3, exact runtime bytes, empty production configuration passed')

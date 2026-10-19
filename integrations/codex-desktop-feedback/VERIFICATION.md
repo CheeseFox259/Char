@@ -1,3 +1,21 @@
+> 2026-10-14 计量更正：旧 `proc_pid_rusage` CPU 测量把 Mach ticks 当作纳秒，相关 CPU 数字失效；脚本现按 `mach_timebase_info` 换算并记录原始 ticks/timebase。内存与功能证据不变，日常实測及范围见 [性能记录](../../docs/performance.md)。
+
+# 0.7.0 本地补齐验证（2026-10-13）
+
+开发构建默认版本 0.7.0，已发布 Char 1.3.0 默认仍为 0.6.0。本轮未替换用户安装应用或发布新 Release。以下当前证据优先，后文保留历史记录。
+
+- 公开 adapter stdio／native wire **64 项通过**：完整文件 diff 与原 follower 请求、diff 内容变化／grantRoot 扩大使旧提交 expired 且未 dispatch、大型 diff 保留审批提醒不断线、已知权限 profile 默认接入、同一 pending 中间快照不误使问卷 unknown，既有 owner／原请求／接收竞态继续通过。
+- 新隔离聊天「Char 本地插件验收（Luna max）」明确使用 **gpt-6-luna/max**。实际 0.7.0 adapter 返回问卷 accepted，同一原生聊天输出 Blue，结束等待。初次实际出现 unknown 但原聊天收到 Blue，定位为 form-bearing revision 与 raw-native revision 混比；已分离两者并加公开回归，第二次真实接受通过。
+- 命令允许／取消保持 0.6.0 真实气泡证据，当前协议回归通过；不以它证明文件审批或额外 profile。当前 Luna 无原生文件审批工具，未申请、未修改文件；这两类真实收发仍未运行。
+- 指定 UUID 的 Desktop 路由已实现；准确键盘焦点没有查证接口，不声明 sessionFocus／origin，只返回 fallback。CUA 被工具明确禁止控制 com.openai.codex，因此未进行本轮自操作 Desktop UI 验收；没有通过其他 UI 手段绕过。
+- 本轮本地客户端延迟 fixture p95 **0.276ms**，40帧／685440字节突发全部收到；它证明 wire→adapter，不包括宿主500ms调度和动画。
+
+- 性能：最终系统 Python adapter 预热3秒＋20秒，单核CPU **0.0753%**、RSS **20.94MiB**、physical **16.03MiB**、启动50ms、退出0。相同系统 Python 空运行时对照为 CPU0%、RSS7.75MiB、physical4.73MiB；0.6.0 旧样本 RSS12.44MiB，但原生会话集合已变化，不算严格版本对比。CPU/RSS/延迟达到轻量目标，physical 比15MiB目标高约1MiB，明确未达；有界缓存保留正确请求，不为达标删除有效状态。本机实际宿主 PATH 优先 Homebrew Python 3.13.5；该运行时采样 CPU **0.0443%**、RSS **30.02MiB**、physical **18.67MiB**、启动42ms，空运行时对照 RSS13.66MiB／physical6.58MiB。此配置 CPU/延迟达标，RSS 与physical未达轻量目标；保留当前标准库实现及可靠状态边界，不以系统Python样本冒充默认成本。测量不含Char UI/Desktop/模型/WindowServer。发现SQLite连接只提交但未显式close，已修复生产发现与测试fixture；未把修复当作全部内存归因。
+
+原始去敏记录在本机 `.local-archive/complete-codex-pi/`；完整使用流程见 [USER-ACCEPTANCE.md](USER-ACCEPTANCE.md)。
+
+---
+
 # Char 1.3.0 默认集成检查
 
 2026-10-13，默认运行包保持 0.6.0；本次不发新的模型请求，复用下述真实 Luna max 收发证据。
@@ -189,3 +207,7 @@
 ## 用户验收与恢复
 
 真实问卷生成、气泡展开/提交、原聊天显示蓝/红答案、短回复、异常跳转/回城和热维护待用户按 [USER-ACCEPTANCE.md](USER-ACCEPTANCE.md) 执行。审批只进入原生，多独立pending请求不就地处理，准确聊天导航/外部介入不声明。关闭插件或实验开关即恢复原交互；没有客户端安装文件需清理。用户配置、Char安装和正在工作的Desktop会话未被修改。
+
+## 2026-10-14 adapter 0.7.1：共享运行与性能重构
+
+共用JSONL运行模块的有界请求／原始接收时限、过长帧、未读取stdout和并发输出失败时EOF恢复共4项检查通过；Pi公开协议5项及Codex原生wire64项回归通过。EOF排空、SIGTERM清理和原生回执判定保持独立；不新增共享daemon。生成包和App内置包的规范字节检查通过。本轮未新建真实模型问答／审批会话，不能把fixture当新一轮原生模型验收。日常性能数据、未达标项和本地更新／回退见 [性能记录](../../docs/performance.md)。

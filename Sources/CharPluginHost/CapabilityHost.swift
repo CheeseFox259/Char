@@ -13,17 +13,19 @@ public struct PluginHealth: Equatable, Sendable {
     public private(set) var health: [String: PluginHealth] = [:]
     private var processes: [String: AdapterProcess] = [:]
     private var monitorInstances: [String: String] = [:]
+    private var monitorStartedAt: [String: Date] = [:]
     private var transient: [String: AdapterProcess] = [:]
     private var connecting: [String: Task<AdapterProcess, Error>] = [:]
     private var entries: [String: IntegrationPluginEntry] = [:]
     private let environment: [String: String]
     private var generation = 0
+    public var onDataAvailable: (() -> Void)?
     public init(environment: [String: String]) { self.environment = environment }
     public func configure(_ candidates: [IntegrationPluginEntry]) async {
         generation += 1; let revision = generation
         let enabled = Dictionary(uniqueKeysWithValues: candidates.filter { $0.enabled && $0.plugin.adapter != nil }.map { ($0.id, $0) })
         for id in Set(entries.keys).union(processes.keys) where enabled[id]?.plugin != entries[id]?.plugin || enabled[id]?.packageURL != entries[id]?.packageURL {
-            connecting.removeValue(forKey: id)?.cancel(); processes.removeValue(forKey: id)?.stop(); health.removeValue(forKey: id); monitorInstances.removeValue(forKey: id)
+            connecting.removeValue(forKey: id)?.cancel(); processes.removeValue(forKey: id)?.stop(); health.removeValue(forKey: id); monitorInstances.removeValue(forKey: id); monitorStartedAt.removeValue(forKey: id)
         }
         entries = enabled
         for entry in enabled.values where processes[entry.id]?.isRunning != true || health[entry.id]?.status != .ready ||
@@ -42,6 +44,7 @@ public struct PluginHealth: Equatable, Sendable {
         if let task = connecting[id] { return try await task.value }
         if let process = processes[id] {
             if process.isRunning { return process }
+            guard !process.hasPendingData else { throw AdapterFailure.unavailable("Adapter exited with pending observations") }
             processes.removeValue(forKey: id)?.stop()
         }
         guard let entry = entries[id], let descriptor = entry.plugin.adapter, let directory = entry.packageURL else { throw AdapterFailure.unavailable("Plugin is disabled or removed") }
@@ -50,7 +53,9 @@ public struct PluginHealth: Equatable, Sendable {
         env["CHAR_WORK_END"] = entry.plugin.workEnd?.rawValue ?? ""
         env["CHAR_PLUGIN_DIRECTORY"] = directory.path
         env["CHAR_PLUGIN_CONFIG"] = String(data: try JSONSerialization.data(withJSONObject: descriptor.configuration ?? [:]), encoding: .utf8)
-        let process = try AdapterProcess(plugin: entry.plugin, descriptor: descriptor, packageURL: directory, environment: env)
+        let process = try AdapterProcess(plugin: entry.plugin, descriptor: descriptor, packageURL: directory, environment: env) { [weak self] in
+            Task { @MainActor [weak self] in self?.onDataAvailable?() }
+        }
         processes[id] = process
         let task = Task { @MainActor [weak self] () throws -> AdapterProcess in
             do {
@@ -88,11 +93,12 @@ public struct PluginHealth: Equatable, Sendable {
         let budget: TimeInterval = required == .lifecycle ? 15 : 3
         let remaining = min(budget, deadline?.timeIntervalSinceNow ?? budget)
         guard remaining > 0 else { throw AdapterFailure.unavailable("Plugin request deadline expired") }
+        let began = Date()
         let result = try await process.request(method, params: params, timeout: remaining)
         guard processes[id]?.instanceID == process.instanceID, entries[id]?.plugin == entry.plugin,
               entries[id]?.packageURL == entry.packageURL else { throw AdapterFailure.unavailable("Plugin changed during request") }
-        if method == "start" { monitorInstances[id] = process.instanceID }
-        if method == "stop" { monitorInstances.removeValue(forKey: id) }
+        if method == "start" { monitorInstances[id] = process.instanceID; monitorStartedAt[id] = began }
+        if method == "stop" { monitorInstances.removeValue(forKey: id); monitorStartedAt.removeValue(forKey: id) }
         return result
     }
     @discardableResult public func inspect(_ id: String) async throws -> PluginHealth {
@@ -102,9 +108,10 @@ public struct PluginHealth: Equatable, Sendable {
         health[id] = value; return value
     }
     public func drainEvents() -> [ObservationEvent] {
-        for (id, process) in processes where !process.isRunning { health[id] = PluginHealth(status: .unavailable, detail: "Adapter exited") }
+        for (id, process) in processes where !process.isRunning { health[id] = PluginHealth(status: .unavailable, detail: process.failureDetail ?? "Adapter exited") }
         return processes.values.flatMap { $0.drainEvents() }
     }
+    public var hasPendingData: Bool { processes.values.contains { $0.hasPendingData } }
     public func recordHealth(_ id: String, value: PluginHealth) { health[id] = value }
     public func drainFeedbackRequests() -> [InlineFeedbackRequest] { processes.values.flatMap { $0.drainFeedbackRequests() } }
     /// Only a live, ready provider takes over the built-in observation stream.
@@ -114,6 +121,13 @@ public struct PluginHealth: Equatable, Sendable {
                   health[entry.id]?.status == .ready, processes[entry.id]?.isRunning == true,
                   monitorInstances[entry.id] == processes[entry.id]?.instanceID else { return nil }
             return entry.plugin.workEnd
+        })
+    }
+    public var monitoringStartedAt: [WorkEnd: Date] {
+        let monitored = monitoredWorkEnds
+        return Dictionary(uniqueKeysWithValues: entries.values.compactMap { entry in
+            guard let end = entry.plugin.workEnd, monitored.contains(end), let began = monitorStartedAt[entry.id] else { return nil }
+            return (end, began)
         })
     }
     public var interactionInstances: [String: String] { processes.filter { $0.value.isRunning && $0.value.supportsInteraction }.mapValues(\.instanceID) }
@@ -165,6 +179,7 @@ public struct PluginHealth: Equatable, Sendable {
     public func stopAll() {
         generation += 1; connecting.values.forEach { $0.cancel() }; connecting.removeAll()
         processes.values.forEach { $0.stop() }; processes.removeAll(); entries.removeAll()
+        monitorInstances.removeAll(); monitorStartedAt.removeAll()
         transient.values.forEach { $0.stop() }; transient.removeAll()
     }
 }

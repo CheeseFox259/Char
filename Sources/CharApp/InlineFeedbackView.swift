@@ -34,7 +34,7 @@ struct InlineFeedbackView: View {
                         Toggle(isOn: Binding(get: { answers[question.id]?.selected.contains(option.id) == true }, set: { checked in
                             var value = answers[question.id] ?? FeedbackResponse()
                             if question.multiple { value.selected.removeAll { $0 == option.id }; if checked { value.selected.append(option.id) } }
-                            else { value.selected = checked ? [option.id] : []; if checked { value.text = nil } }
+                            else { value.selected = checked ? [option.id] : []; if checked, !question.allowsSupplement { value.text = nil } }
                             answers[question.id] = value
                         })) {
                             VStack(alignment: .leading, spacing: 3) {
@@ -43,10 +43,10 @@ struct InlineFeedbackView: View {
                             }
                         }.toggleStyle(.checkbox)
                     }
-                    if question.allowsText {
+                    if question.allowsText || question.allowsSupplement {
                         InlineReplyEditor(text: Binding(get: { answers[question.id]?.text ?? "" }, set: { text in
                             var value = answers[question.id] ?? FeedbackResponse(); value.text = text
-                            if !question.multiple, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { value.selected = [] }
+                            if !question.multiple, !question.allowsSupplement, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { value.selected = [] }
                             answers[question.id] = value
                         }), prompt: question.prompt).padding(6).frame(height: 64)
                             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
@@ -101,8 +101,8 @@ extension CompanionRuntime {
         // Keep the old disabled panel's dismiss monitors while checking the
         // next request, so Esc/outside clicks can cancel continuation.
         busy = true
+        if !continuing { interactionSourceTask = beginVisitSourceCapture() }
         Task {
-            if !continuing { interactionSource = await captureVisitSource() }
             let valid = try? await capabilityHost?.validateFeedback(request)
             busy = false
             guard router.snapshot.inlineWindow?.request == request else {

@@ -8,12 +8,19 @@ extension CompanionRuntime {
         guard demo, let store = pluginStore, let host = capabilityHost else { throw AdapterFailure.unavailable("Fixture host missing") }
         if Bundle.main.bundleURL.pathExtension == "app" {
             guard let codex = store.entries.first(where: { $0.id == "builtin.agent.codexDesktop" }),
-                  codex.isBuiltIn, codex.enabled, codex.plugin.version == "0.6.0",
-                  codex.plugin.adapter?.capabilities == [.monitor, .feedback],
+                  codex.isBuiltIn, codex.enabled, codex.plugin.version == "0.7.1",
+                  codex.plugin.adapter?.capabilities == [.monitor, .feedback, .visit],
                   codex.packageURL?.path.hasPrefix(Bundle.main.bundleURL.path) == true else {
                 throw AdapterFailure.unavailable("Bundled default Codex plugin missing from runtime catalog")
             }
             print("Bundled Codex default: fresh runtime catalog, canonical identity and app-owned package passed")
+            guard let pi = store.entries.first(where: { $0.id == "builtin.agent.pi" }),
+                  pi.isBuiltIn, pi.enabled, pi.plugin.version == "0.3.3",
+                  pi.plugin.adapter?.capabilities == [.monitor, .feedback, .intervention, .lifecycle],
+                  pi.packageURL?.path.hasPrefix(Bundle.main.bundleURL.path) == true else {
+                throw AdapterFailure.unavailable("Bundled default pi plugin missing from runtime catalog")
+            }
+            print("Bundled pi default: fresh runtime catalog, canonical identity and app-owned package passed")
         }
         let directory = self.store.fileURL.deletingLastPathComponent().appendingPathComponent("independent.charintegration")
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
@@ -23,14 +30,15 @@ extension CompanionRuntime {
             adapter:AdapterDescriptor(runtime:.node,entrypoint:"adapter.mjs",capabilities:[.monitor,.visit,.origin,.lifecycle]))
         let script = #"""
         import {createInterface} from 'node:readline';
-        let active=false;
+        let active=false, released=0;
         createInterface({input:process.stdin}).on('line',line=>{
           const r=JSON.parse(line),p=r.params||{};let result={};
           switch(r.method){
             case 'hello':result={protocolVersion:1};break;
-            case 'inspect':result={status:'ready'};break;
+            case 'inspect':result={status:'ready',released};break;
             case 'start':console.log(JSON.stringify({version:1,event:{workEnd:process.env.CHAR_WORK_END,nativeID:'fixture-root',timestamp:new Date().toISOString(),state:'stopped',reason:'question'}}));break;
-            case 'capture':result={token:'fixture-opaque',processID:p.processID};break;
+            case 'capture':setTimeout(()=>console.log(JSON.stringify({version:1,id:r.id,result:{token:'fixture-'+r.id,processID:p.processID}})),250);return;
+            case 'release':released++;break;
             case 'check':result={valid:true,active};break;
             case 'focus':active=true;result={outcome:'exact',verified:true};break;
             case 'visit':result={outcome:'exact',verified:true};break;
@@ -47,8 +55,15 @@ extension CompanionRuntime {
             if host.health[manifest.id]?.status == .ready { break }
             try await Task.sleep(nanoseconds:100_000_000)
         }
-        router.ingest(host.drainEvents());router.advance(to:Date());publish()
-        try require(snapshot.bubbles.contains { $0.workEnd == end && $0.count == 1 },"Imported custom monitor did not reach app router")
+        // Health becomes ready before start's first event necessarily arrives.
+        // Wait for the public router output, rather than timing that boundary.
+        for _ in 0..<30 {
+            router.ingest(host.drainEvents());router.advance(to:Date());publish()
+            if snapshot.bubbles.contains(where: { $0.workEnd == end && $0.count == 1 }) { break }
+            try await Task.sleep(nanoseconds:100_000_000)
+        }
+        try require(snapshot.bubbles.contains { $0.workEnd == end && $0.count == 1 },
+            "Imported custom monitor did not reach app router; health=\(host.health[manifest.id]?.status.rawValue ?? "missing"), detail=\(host.health[manifest.id]?.detail ?? ""), monitored=\(host.monitoredWorkEnds.contains(end)), enabled=\(enabledWorkEnds.contains(end))")
         try require(panel.surface.buttons.contains { $0.renderedWorkEnd == end },"Dynamic bubble was not constructed")
         if CommandLine.arguments.contains("--capability-preview") {
             showSettings()
@@ -75,6 +90,34 @@ extension CompanionRuntime {
         try require(returned == .exact,"Custom return verification failed")
         router.completeReturn(outcome:returned);publish()
         try require(snapshot.hold == nil,"Return did not release origin")
+        // Delayed native capture can finish after Esc/outside dismissal. Its
+        // token must be released, and cannot become the next visit's origin.
+        let beforeRelease = (try await host.request(manifest.id, method: "inspect"))["released"] as? Int ?? 0
+        let dismissedCapture = Task { await self.captureCapabilityOrigin(from: source) }
+        interactionSourceTask = dismissedCapture
+        closeInteraction()
+        guard let dismissed = await dismissedCapture.value else { throw AdapterFailure.unavailable("Delayed origin fixture missing") }
+        for _ in 0..<30 {
+            if ((try await host.request(manifest.id, method: "inspect"))["released"] as? Int ?? 0) > beforeRelease { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try require(((try await host.request(manifest.id, method: "inspect"))["released"] as? Int ?? 0) > beforeRelease,
+                    "Closing magic bubble did not release late origin")
+        let delayedKey = SessionKey(workEnd: end, nativeID: "delayed-origin-visit")
+        router.ingest([ObservationEvent(key: delayedKey, target: target, timestamp: Date(), state: .running)])
+        router.advance(to: Date())
+        guard let delayedVisit = router.visitRequest(for: delayedKey) else { throw AdapterFailure.unavailable("Delayed visit fixture missing") }
+        let visitCapture = Task { await self.captureCapabilityOrigin(from: source) }
+        interactionSourceTask = visitCapture
+        performVisit(delayedVisit, usingPanelSource: true)
+        guard let transferred = await visitCapture.value else { throw AdapterFailure.unavailable("Transferred origin fixture missing") }
+        for _ in 0..<30 { if router.snapshot.hold != nil { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        try require(router.snapshot.hold?.anchor.id == transferred.id && transferred.id != dismissed.id,
+                    "Delayed panel visit failed to retain its own source")
+        returnHome()
+        for _ in 0..<30 { if router.snapshot.hold == nil { break }; try await Task.sleep(nanoseconds: 20_000_000) }
+        try require(router.snapshot.hold == nil, "Delayed source visit failed to return")
+        print("Magic bubble delayed origin: close releases late token; subsequent visit owns its source and Hold/return passed; origin/navigation simulated")
         setPlugin(manifest.id,enabled:false)
         await host.configure(pluginEntries.map(effectiveCapabilityEntry))
         try require(host.instanceID(manifest.id) == nil && !snapshot.bubbles.contains { $0.workEnd == end },"Disable left custom state")

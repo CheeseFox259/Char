@@ -20,6 +20,10 @@ import QuartzCore
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     var formContentHeight: CGFloat { formContent?.fittingSize.height ?? 0 }
+    var contentPresentedForDiagnostics: Bool {
+        guard !disposed, isVisible, !expanding, let formContent else { return false }
+        return (formContent.layer?.presentation()?.opacity ?? Float(formContent.alphaValue)) >= 0.99
+    }
     init<Content: View>(content: Content, frame: NSRect, shell: NSImage?) {
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
@@ -81,7 +85,7 @@ import QuartzCore
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.disposed else { return }
                 NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.26
+                    context.duration = 0.18
                     context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                     self.animator().setFrame(destination, display: true)
                     self.blurBackground?.animator().alphaValue = 1
@@ -91,7 +95,7 @@ import QuartzCore
                         self.expanding = false
                         guard self.fitContent() else { return }
                         NSAnimationContext.runAnimationGroup { context in
-                            context.duration = 0.10
+                            context.duration = 0.06
                             self.formContent?.animator().alphaValue = 1
                         }
                     }
@@ -176,7 +180,11 @@ extension CompanionRuntime {
         return true
     }
     func discardInteractionSource() {
-        if let interactionSource { releaseOrigin(interactionSource) }; interactionSource = nil
+        guard let capture = interactionSourceTask else { return }
+        interactionSourceTask = nil
+        // A dismissed form can have a capture still in flight. Release its
+        // eventual token without allowing it to attach to the next form.
+        Task { if let anchor = await capture.value { releaseOrigin(anchor) } }
     }
     func closeInteraction() {
         interactionPanel?.dispose(); interactionPanel = nil; discardInteractionSource()

@@ -8,13 +8,6 @@ METHOD = "item/permissions/requestApproval"
 SUBMIT_METHOD = "thread-follower-permissions-request-approval-response"
 
 
-def verification_threads(configuration):
-    # Keep production approvals native until actual receive acceptance exists.
-    # The harness must restrict discovery to its own synthetic conversations.
-    if configuration.get("permissionVerification") != "true": return set()
-    return {value.strip() for value in configuration.get("conversationIDs", "").split(",") if value.strip()}
-
-
 def supported(params):
     profile = params.get("permissions")
     if params.get("environmentId") or not isinstance(params.get("cwd"), str) or not params["cwd"].startswith("/"):

@@ -1,71 +1,38 @@
-# Pi observation in Warp
+# pi 本地反馈插件
 
-> v1.0.0 提供统一安装维护：设置 → 插件 → 工具菜单可自检、安装、更新和移除所属集成，使用当前用户 Char 稳定运行目录。以下保留手动安装步骤。详见[能力插件开发指南](../../docs/plugin-development.md)。
+版本 **0.3.3**；可导入 [pi.charintegration](packages/pi.charintegration)。原生契约核对 **Pi 1.1.0**、本机 `questionnaire.ts`／`question.ts` 和 **@aliou/pi-guardrails 0.19.0**。本轮开发 App 默认内置，尚未发布新 Release。
 
-Char supports Pi running directly in Warp and inside Warp + tmux through an explicitly installed passive Pi extension. Char does not start Pi or take over its terminal. Navigation uses the agreed Warp application fallback, so visiting a bubble does not mark a session as exactly viewed.
+0.3.3 优化 adapter 文件观察与连接标记缓存，并复用公共协议运行模块。客户端扩展仍为 0.3.2、内容未变；仅更新此包不需要重新安装集成或 `/reload`。
 
-## Install explicitly
+## 安装与更新
 
-For everyday use, select `char-hook` from the installed Release at `/Applications/Char.app`. This path survives updates in place. A hook under a temporary `build/Char.app` stops working when that build directory is removed. For development only, an explicit build path may be supplied.
+Char 设置 → 插件 → 导入整个包 → 替换 **pi** → 启用 → 该行工具菜单 **安装／更新集成**，然后在已有 Pi 中执行 `/reload`。打开 **注意力与声音 → 实验：魔法气泡**。仅导入包不会重载 Pi 已运行的扩展；自检 ready 只代表安装文件一致。
 
-```sh
-python3 integrations/pi/install.py \
-  --extension-dir "$HOME/.pi/agent/extensions/char" \
-  --hook-binary "/Applications/Char.app/Contents/MacOS/char-hook" \
-  --events-file "$HOME/Library/Application Support/Char/harness-hooks.jsonl"
-```
+选项＋补充需要本轮 Char 1.3.1 和 Pi 插件0.3.2，同时更新 App、插件及集成，再执行 `/reload`。旧1.2.0宿主仍需要准确WarpOss身份字段补丁。普通反馈不需要修改问卷或 guardrails 源码／配置。未知客户端或扩展实现仍跳转原生。
 
-This writes only the selected Char extension directory. It refuses to replace a nonempty directory without the Char ownership marker. Repeating the same command is idempotent. For an isolated test or a one-session opt-in, choose a temporary directory and load its `index.js` with `pi --extension /absolute/extension/index.js`; global discovery need not be changed. Installed global extensions load on the next Pi startup or extension reload. Existing Pi sessions are not modified by Char automatically.
+安装只操作 `~/.pi/agent/extensions/char` 所有文件，保留无关文件和私有备份，失败恢复。支持 manifest configuration 的 `extensionDirectory`、`feedbackDirectory` 绝对目录。更新包含 `custom-requests.mjs`；不安装、卸载或改写第三方问卷／安全扩展。
 
-## Repair an older installation
+## 本地能力
 
-If you see `Char: Pi observation could not append a local event.`, inspect the `hookBinary` value in `~/.pi/agent/extensions/char/index.js`. Early local installations referenced `build/Char.app`; installing a Release does not rewrite this separate Pi extension configuration. Back up the Char extension outside Pi's extension-discovery directory, run the installation command above with the installed app path, then execute `/reload` in each open Pi session or restart Pi. No Char app rebuild or model request is required.
-
-The same extension is used by direct Warp and Warp + tmux, so an invalid hook path breaks both. Check that the selected hook exists and is executable, and that the event file's parent directory is writable. An application update is safe as long as the installed path stays the same.
-
-Write failures now use Pi's `ctx.ui.notify` once in interactive mode, never raw stdout/stderr. Print mode and session shutdown do not display a warning. This keeps failures inside Pi's renderer and prevents leftover text over the input region or after exiting. The warning does not become a prompt or a persisted conversation message.
-
-## Structured signals
-
-Initially tested against `@earendil-works/pi-coding-agent` **1.0.0** on 2026-10-04; native loader and CLI checks also passed with installed **1.0.3** on 2026-10-06. Pi's native event declarations and [official extension contract](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) provide the following boundaries:
-
-| Native boundary | Char state |
+| 能力 | 原始请求及行为 |
 | --- | --- |
-| `agent_start` | Running |
-| `ui_prompt_start` during an active agent run | Stopped: question |
-| `ui_prompt_end` during an active agent run | Running |
-| `agent_settled`, last assistant `stopReason=stop` or `toolUse` | Stopped: turn ended |
-| `agent_settled`, last assistant `stopReason=error` | Stopped: failure |
-| `agent_settled`, aborted/length/unknown final assistant outcome | Stopped: unclassified |
-| `session_shutdown` | Closed observation lifecycle |
+| 监控 | agent_start、最终 agent_settled、UI start/end、session_shutdown；停顿与可靠用户介入独立 |
+| 扩展问卷 | 已核对 `questionnaire` / `question` 的 custom UI；多题、原选项值、序号及自填保持原扩展结果形状；支持选项补充；完全自填遵循 Other 规则 |
+| 通用短反馈 | 活动 Agent 的 select/input/confirm 原始 Promise；输入保留原文，confirm 保留 true/false 语义 |
+| 危险命令审批 | guardrails permissionGate 原生检测后，捕获同一 prompt 的完整原因、工作目录和命令；允许本次、拒绝、拒绝并停止，无默认、不提供会话持久授权 |
+| 介入识别 | 可确认的原生作答及 interactive 输入；超时／取消／Agent 自行运行不冒充用户输入 |
+| 访问／焦点 | 已观察 Warp UUID 交给新版宿主；普通 Warp、旧宿主或绑定缺失降级，tmux 不声明准确支持 |
 
-`agent_end` is deliberately not a stop: Pi can retry, compact, or continue queued work after it. A transient error updates only the pending outcome; a successful retry replaces it before settlement. Generic extension `confirm` dialogs are questions because their native event does not prove permission approval. Idle extension UI dialogs do not create agent attention. A shutdown due to reload or session replacement closes the old observation lifecycle; the next actual run resumes that native session's state.
+审批条件由已安装 guardrails 控制，如递归强制删除；Char 不检测命令危险性、不绕过其自动拒绝或 grant，不执行命令。允许本次只返回原 handler 的 `allow`；拒绝为 `deny`，停止为 `stop` 并由原 handler 调用 ctx.abort。原生仍可自行使用其完整审批界面。
 
-Pi 1.0.0's final assistant outcome exposes a generic error, without an authoritative error category for rate limit or context exhaustion. Char does not infer these categories from error text. Automatic compaction is continuing work, not context exhaustion. Pi does not expose a built-in root-versus-spawned-child marker to this observer; user forks must not be mislabeled as child agents merely because their session header has `parentSession`. Custom extensions that spawn other Pi processes need a separate authoritative child-scope contract before those processes can be excluded reliably.
+## custom UI 的可靠边界
 
-The native session ID comes from `ctx.sessionManager.getSessionId()`. The Pi PID and optional `TMUX_PANE` are target metadata; no tmux pane is required. The extension forwards no prompts, messages, UI titles, tool arguments, error text, or credentials. The observer now writes the normal `ObservationEvent` directly inside Pi's existing runtime. It creates no subprocess, daemon, write queue or retained file descriptor. Each small metadata record uses one `O_APPEND` write with private permissions; a 16 KiB metadata limit reports a renderer-owned warning rather than growing an unbounded buffer. The selected local event directory must remain writable. Synchronous local writes trade tiny measured I/O time for bounded memory and immediate ordered delivery; a stalled filesystem can still delay the callback. Char baselines that stream on startup, so old stops are not replayed.
+扩展工具的最终执行参数／guardrails opened 事件建立请求内容；只有匹配已核对原生 factory 指纹时才桥接其 `done`。同一个原终端窗口继续可用，Char 提交通过同一 done 收起窗口并解析原始 Promise；只有 Promise 实际收到相同结果才返回 accepted。不会按弹窗标题猜协议，也不发按键。扩展实现改变／未知 factory、并发来源不唯一或同会话窗口重叠时回原生；select/input/confirm/custom/editor 互相替换均使旧请求失效，避免旧回调关闭新窗口。不同会话仍独立顺序回答。guardrails 的 RPC 降级菜单留在原生界面，不将其中持久会话授权作为普通问卷开放提交。
 
-## Why an extension is required
+关闭气泡丢弃草稿，不取消原生请求。原生作答与 Char 提交单一胜者；同 submissionID 重取回执幂等，新 ID 不重用成功。实例／UUID／revision 与原会话绑定，重载恢复 UI 方法并清理 endpoint。参数和答案只在现有 Pi 内存及私有 socket 暂存，事件日志没有正文或答案；完成后释放 custom 回调与结果 Promise 引用。
 
-Pi's persisted session JSONL is a conversation tree. It records assistant outcomes, but does not persist the final `agent_settled` boundary or a blocking extension UI lifecycle. Watching it alone cannot prove that a transient provider failure or assistant response is the final settled stop. Char does not scan Pi journals and claim the same signal coverage. The official [SDK lifecycle documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) distinguishes low-level run completion from final settlement.
+Char 每包一个标准库 Python adapter，复用现有 Pi Node，无新增常驻进程。最多64注册记录、16候选 custom 来源、64请求／回执；正文与帧有界，普通操作共用三秒预算。注册记录过多、断线或身份不明保留原生／观察降级，不删除不明实例文件。editor、未知 custom、空闲配置、秘密输入、远程／子 Agent 不在本轮支持。
 
-## Verification
+[完整 GUI 测试流程](USER-ACCEPTANCE.md) · [验证记录](VERIFICATION.md) · [契约及指纹来源](facts.md)。
 
-```sh
-node integrations/pi/observer.test.mjs
-CHAR_PI_PACKAGE=/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent \
-  node integrations/pi/observer.test.mjs
-node integrations/pi/native-cli.test.mjs /opt/homebrew/bin/pi .build/debug/char-hook
-```
-
-- The first check uses isolated event fixtures and the installed observer and temporary local stream: direct Warp, optional tmux, question/resume, recovered transient failure, final failure/interruption, shutdown, privacy, and explicit installer idempotence. A real filesystem write failure must produce one Pi UI notification, no raw terminal text, and no fabricated event; print and shutdown failures stay silent.
-- With `CHAR_PI_PACKAGE`, the second also loads the actual installed extension loader and dispatches through its native `ExtensionRunner`, using an in-memory session. This is native API compatibility evidence, not a real terminal session.
-- The third launches the actual installed Pi CLI four times with a private agent directory, temporary HOME/project, disabled discovery/tools/context files, and `--offline`. A local HTTP stub returns completed and controlled-failure responses for both direct metadata and `TMUX_PANE` metadata. It verifies real native callbacks, actual normalized stream, distinct native session IDs, closure, and exclusion of private body text. All fixtures are removed afterward; no user credentials, profile, or running sessions are changed. The tmux case verifies event metadata, not an interactive Warp/tmux window.
-
-The native CLI acceptance passed locally on 2026-10-04. It proves real CLI lifecycle capture, but does not prove a Warp window interaction or a live model-driven permission dialog. Existing Claude and Codex observation does not require `tmuxPaneID`: direct Warp sessions use the same app fallback, with tmux serving only as optional metadata.
-
-## v1.0.0 update
-
-Use **Settings → Plugins → pi → Update integration**, then `/reload` or restart Pi. Existing sessions retain their already-loaded observer until reload. The wrapper keeps `hookBinary` for installation compatibility, but the new observer no longer executes it. Missing old development binaries therefore cannot break the new writer. No user session or model request is started by the update.
-
-Shared journal reading, decoder reuse and change-only presentation apply to all built-in integrations. See [performance](../../docs/performance.md). The optional `node integrations/native/benchmark.mjs /absolute/char-hook` measures old/new local append cost without touching any client.
+魔法气泡支持先选择选项，再输入补充；切换选项保留补充。Pi 收到“选项 label＋补充”的原生 amended 答案；questionnaire 保留该选项 index。原生禁止 Other 时，仍须选择一个选项。关闭窗口不保留草稿。

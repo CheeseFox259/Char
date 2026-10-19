@@ -1,6 +1,6 @@
 # 气泡展开与原生反馈接入指南
 
-Char 1.3.0 提供统一的气泡展开界面。插件提供请求内容和可靠的回答通道，宿主负责显示、输入、提交和后续问题。已完成的参考实现是 [Codex Desktop 0.6.0](../integrations/codex-desktop-feedback/README.md)；各客户端缺口见[能力清单](plugin-feedback-gaps.md)。完整字段、方法与限额以 [interaction-v1 协议](capability-adapter-protocol.md)为准，产品规则见 [ADR 0011](adr/0011-request-scoped-native-feedback.md)。
+Char 的统一气泡展开交互称为**魔法气泡**：会话选择、问卷和审批沿用同一气泡外观。Char 1.3.1 支持插件明确声明选项补充文字。插件提供请求内容和可靠的回答通道，宿主负责显示、输入、提交和后续问题。已完成的参考实现是 [Codex Desktop 0.7.0](../integrations/codex-desktop-feedback/README.md)；各客户端缺口见[能力清单](plugin-feedback-gaps.md)。完整字段、方法与限额以 [interaction-v1 协议](capability-adapter-protocol.md)为准，产品规则见 [ADR 0011](adr/0011-request-scoped-native-feedback.md)。
 
 ## 1. 先成立原生能力，再开放按钮
 
@@ -68,3 +68,19 @@ Codex 已验收的本地 `item/commandExecution/requestApproval` 显示完整命
 模拟 wire 或 UI fixture 只能证明其对应层，不等于原生能力。[feedback-fixture](../examples/integrations/feedback-fixture/README.md)用于 UI 开发；[Codex 验收记录](../integrations/codex-desktop-feedback/VERIFICATION.md)区分真实问答、命令审批和未验证权限。性能实现未变时复用采样，声明适配器成本与整套 UI／模型成本的区别。
 
 开发顺序：先确认一类真实请求 → 用公开协议做一次完整收发 → 核验原客户端结果 → 补竞态与资源限制 → 声明该类别 → 从唯一源码生成包。宿主交互已存在，其他插件只需补齐自己的原生通道。
+
+## Pi 的原始 Promise 桥接经验
+
+Pi 1.1.0 的 select/input/confirm 可以保留原生弹窗，并给同一调用增加 Char 入口。桥接返回的 Promise 完成后，原始工具继续；使用原生 AbortSignal 收起同一弹窗。先占有 pending 再 abort，防止关闭事件先把回答改成取消。原生作答与 Char 提交竞赛只允许一个结果，新 submissionID 不能复用已完成请求的 accepted；同 ID 同语义仅重取回执。
+
+不要把 generic confirm 标成“允许本次”：原始正文可能有其他范围，按钮只能保留确认／拒绝语义。select 也不能按标题猜权限；input 的 placeholder 是格式提示，需一起显示。false 可能来自原生 Esc／超时，不能当作可靠外部用户介入。editor/custom 没有相同可中止契约，保留原生。
+
+endpoint 初始化包括 socket、权限、注册文件、UI 包装；任一步失败都回滚、恢复原生 UI、清理自有资源。连接失败必须关闭已建立 socket；写入、读取、锁等待共享绝对期限，慢订阅与 hook 事件读取分离。注册记录含私有实例 nonce，正文与答案只在内存，不写事件 spool。维护自检文件一致也不等于旧 Pi 已重载，用户需 `/reload`。
+
+## 选项与补充文字
+
+默认单选与自填互斥，保持 Codex 的原生答题规则。Pi 的已识别 `question`／`questionnaire` 扩展支持编辑选项：问题提供 `allowsSupplement: true` 后，宿主保留 `selected` 和 `text`，切换选项也保留补充。`allowsText: false` 时仍必须选项，不允许以补充替代选项。原生不支持的插件不要声明该字段。
+
+Pi 将选项 label 与 trim 后的补充以空格连接，并以原生 `wasCustom` 答案返回；questionnaire 保留对应一基 index，完全自填使用 Other 的 index。question 的自定义答案按原契约省略 index。关闭窗口仍丢弃全部输入，审批仍只传原生决定。
+
+魔法气泡在展开前仍核验当前请求；起点捕获不阻塞展开，只在进入 Agent 时等待结果。关闭时释放迟到的起点，不将其带入新窗口；回城规则沿用当前设置。透明至模糊过渡和单页完整内容检查继续生效。

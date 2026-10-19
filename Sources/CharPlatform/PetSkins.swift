@@ -69,6 +69,8 @@ public final class PetSkinStore {
     public static let defaultSkin = PetSkinManifest(id: defaultID, name: "Char", canvasSize: .init(width: 128, height: 128), anchor: .init(x: 0.5, y: 0.5), clips: [:])
     private let directory: URL
     private var packages: [String: URL] = [:]
+    private var preparedPoses: [String: PetSkinPose] = [:]
+    private var preparedResources: [String: URL] = [:]
     public private(set) var skins: [PetSkinManifest] = [defaultSkin]
     public private(set) var selectedSkin: PetSkinManifest = defaultSkin
     private let images: DecodedImageCache
@@ -128,6 +130,7 @@ public final class PetSkinStore {
         try data.write(to: directory.appendingPathComponent("selection.json"), options: .atomic)
         images.retainOwners([id]); interfaceImages.removeOwners(prefix:"skin/",except:"skin/"+id)
         selectedSkin = skin; behaviorEnabled = true; selectedTheme = skin.features?.defaultTheme
+        preparedPoses.removeAll(); preparedResources.removeAll()
     }
 
     public func selectTheme(_ theme: String) throws {
@@ -135,18 +138,32 @@ public final class PetSkinStore {
         try JSONEncoder().encode(Selection(selectedID: selectedSkin.id, theme: theme, behaviorEnabled: behaviorEnabled)).write(to: directory.appendingPathComponent("selection.json"), options: .atomic)
         if selectedTheme != (theme.isEmpty ? nil : theme) { images.removeAll(); interfaceImages.removeOwners(prefix:"skin/") }
         selectedTheme = theme.isEmpty ? nil : theme
+        preparedPoses.removeAll(); preparedResources.removeAll()
     }
     public func setBehaviorEnabled(_ enabled: Bool) throws {
         try JSONEncoder().encode(Selection(selectedID: selectedSkin.id,theme: selectedTheme ?? "",behaviorEnabled: enabled)).write(to: directory.appendingPathComponent("selection.json"),options: .atomic)
         behaviorEnabled = enabled
     }
-    public func resourceURL(_ path: String) -> URL? { packages[selectedSkin.id]?.appendingPathComponent(path) }
+    /// Immutable package metadata is prepared once per selection, never per frame.
+    public func pose(placement: String) -> PetSkinPose {
+        if let pose = preparedPoses[placement] { return pose }
+        let pose = selectedSkin.pose(placement: placement, theme: selectedTheme)
+        preparedPoses[placement] = pose
+        return pose
+    }
+    public func resourceURL(_ path: String) -> URL? {
+        if let url = preparedResources[path] { return url }
+        guard let root = packages[selectedSkin.id] else { return nil }
+        let url = root.appendingPathComponent(path, isDirectory: false).standardizedFileURL
+        preparedResources[path] = url
+        return url
+    }
     public func asset(_ path: String, maxPixels: Int = 192) -> NSImage? {
         guard let url = resourceURL(path) else { return nil }
         return images.image(at:url,maxPixels:maxPixels,owner:selectedSkin.id)
     }
     public func image(clip: String, elapsed: TimeInterval, placement: String, maxPixels: Int = 192) -> NSImage? {
-        let pose = selectedSkin.pose(placement: placement, theme: selectedTheme)
+        let pose = pose(placement: placement)
         guard let animation = pose.clips[clip], !animation.frames.isEmpty else { return nil }
         let loop = clip == "idle" || selectedSkin.features?.loopingClips?.contains(clip) == true
         let index = animation.frameIndex(elapsed: elapsed,looping: loop)

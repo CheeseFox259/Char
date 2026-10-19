@@ -76,12 +76,12 @@ extension CompanionRuntime {
             targets[index].imageCacheBytes = usage.bytes
             targets[index].sharedImageCacheBytes = usage.shared
             if targets[index].kind == "host" {
-                targets[index].imageCacheBytes = interfaceImages.bytes+(skinStore?.cachedImageBytes ?? 0)
+                targets[index].imageCacheBytes = interfaceImages.bytes+(skinStore?.cachedImageBytes ?? 0)+(panel?.surface.pet.petArtworkCacheBytes ?? 0)
                 targets[index].sharedImageCacheBytes = interfaceImages.sharedBytes+(skinStore?.sharedImageCacheBytes ?? 0)
             }
             if targets[index].kind == "appearance" {
                 let shape = skinStore?.imageCacheUsage(for:selectedSkinID) ?? usage
-                targets[index].imageCacheBytes = shape.bytes; targets[index].sharedImageCacheBytes = shape.shared
+                targets[index].imageCacheBytes = shape.bytes+(panel?.surface.pet.petArtworkCacheBytes ?? 0); targets[index].sharedImageCacheBytes = shape.shared
             }
         }
         return targets

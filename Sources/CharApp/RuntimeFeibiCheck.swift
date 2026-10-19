@@ -34,10 +34,31 @@ extension CompanionRuntime {
         try require(panel.surface.pet.clip == "idle","Space appearance must not stack the package arrival over the shared scene arrival")
         let pet = GraphicButton(kind:.pet,runtime:self)
         func raster(_ clip: String, _ elapsed: Double, _ placement: PetPlacement, _ size: Double) -> Data? {
-            setPetSize(size); pet.frame = NSRect(x:0,y:0,width:size,height:size)
+            if petSize != size { setPetSize(size) }; pet.frame = NSRect(x:0,y:0,width:size,height:size)
             pet.placement = placement; pet.clip = clip; pet.clipElapsed = elapsed; pet.feedbackElapsed = nil
             pet.refreshPetArtwork(); return pet.artworkPixelData
         }
+        let reference = BubbleDrawing.raster(size: NSSize(width: 37, height: 29)) {
+            NSColor.systemBlue.setFill(); NSBezierPath(ovalIn: NSRect(x: 6, y: 8, width: 13, height: 11)).fill()
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let compact = PetArtworkFrame(reference)
+        try require(compact.bytes < reference.bytesPerRow * reference.height, "transparent padding was not removed")
+        try require(compact.expanded().dataProvider!.data! as Data == reference.dataProvider!.data! as Data,
+                    "compact frame reconstruction changed pixels or alpha")
+        let cache = PetArtworkCache<String>()
+        var draws = 0
+        _ = cache.frame(key: "same") { draws += 1; return reference }
+        _ = cache.frame(key: "same") { draws += 1; return reference }
+        try require(draws == 1, "unchanged composite was redrawn")
+        let large = BubbleDrawing.raster(size: NSSize(width: 256, height: 256)) {
+            NSColor.systemBlue.setFill(); NSRect(x: 0, y: 0, width: 256, height: 256).fill()
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        for index in 0..<20 { _ = cache.frame(key: "large-\(index)") { large } }
+        try require(cache.bytes <= cache.budget, "composite cache exceeded its memory limit")
+        cache.removeAll(); try require(cache.bytes == 0, "pressure release retained composites")
+        _ = cache.frame(key: "same") { draws += 1; return reference }
+        try require(draws == 2, "cache did not draw again after release")
+        print("Compact pet composites: exact padded pixels, reuse, bounded eviction and pressure release passed")
         var checks = 0
         for theme in ["day","night"] {
             setAppearanceTheme(theme)
@@ -72,7 +93,69 @@ extension CompanionRuntime {
                 try require(center != raster("idle",0,placement,48), "48pt gaze did not change pixels: \(placement)/\(gaze)")
             }
         }
+        // Switching between converged idle and independently moving layers
+        // must preserve the same full-canvas geometry and compact-cache reuse.
+        for placement in PetPlacement.allCases {
+            pet.gaze = .zero; pet.gazeIsMoving = false
+            _ = raster("idle", 0, placement, 48)
+            let compact = pet.artworkCGImage!
+            pet.gazeIsMoving = true
+            _ = raster("idle", 0, placement, 48)
+            let layered = pet.artworkCGImage!
+            let compactData = compact.dataProvider!.data!, layeredData = layered.dataProvider!.data!
+            let a = CFDataGetBytePtr(compactData)!, b = CFDataGetBytePtr(layeredData)!
+            var maximum = 0
+            for offset in 0..<(compact.bytesPerRow * compact.height) { maximum = max(maximum, abs(Int(a[offset]) - Int(b[offset]))) }
+            try require(maximum <= 16, "idle/layer switch moved authored artwork: \(placement)")
+            pet.gazeIsMoving = false
+            try require(raster("idle", 0, placement, 48) == compactData as Data, "idle switch did not recover the cached picture")
+        }
+        pet.gazeIsMoving = true
         pet.gaze = .zero
+        if ProcessInfo.processInfo.environment["CHAR_LAYER_COMPARISON"] == "1" {
+            var rows: [[String: Any]] = []
+            for theme in ["day", "night"] {
+                setAppearanceTheme(theme)
+                for size in [36.0, 48.0, 88.0] {
+                    for placement in PetPlacement.allCases {
+                        let pose = manifest.pose(placement: placement.rawValue, theme: theme)
+                        for (clip, animation) in pose.clips.sorted(by: { $0.key < $1.key }) {
+                            let indices = Set([0, animation.frames.count / 2, max(0, animation.frames.count - 1)]).sorted()
+                            for index in indices {
+                                for direction in 0..<16 {
+                                    let angle = Double(direction) * .pi / 8
+                                    pet.gaze = NSPoint(x: cos(angle), y: sin(angle))
+                                    let row: [String: Any] = autoreleasepool {
+                                        _ = raster(clip, Double(index) / animation.fps, placement, size)
+                                        let actual = pet.artworkCGImage!, reference = pet.referencePetArtwork()!
+                                        let actualData = actual.dataProvider!.data!, referenceData = reference.dataProvider!.data!
+                                        let a = CFDataGetBytePtr(actualData)!, b = CFDataGetBytePtr(referenceData)!
+                                        var maximum = 0, alphaMaximum = 0, changed = 0, large = 0
+                                        for offset in stride(from: 0, to: actual.bytesPerRow * actual.height, by: 4) {
+                                            var delta = 0
+                                            for component in 0..<4 { delta = max(delta, abs(Int(a[offset+component]) - Int(b[offset+component]))) }
+                                            alphaMaximum = max(alphaMaximum, abs(Int(a[offset+3]) - Int(b[offset+3])))
+                                            maximum = max(maximum, delta)
+                                            if delta > 0 { changed += 1 }; if delta > 16 { large += 1 }
+                                        }
+                                        if theme == "day", direction == 0, size == 48, placement == .bottom, clip == "edgePeek", index == 3 {
+                                            for (name, image) in [("actual", actual), ("reference", reference)] {
+                                                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("edge-mask-\(name).png"))
+                                            }
+                                        }
+                                        return ["theme":theme, "size":size, "placement":placement.rawValue, "clip":clip, "frame":index,
+                                                "direction":direction, "maximum":maximum, "alpha_maximum":alphaMaximum, "changed_pixels":changed, "large_delta_pixels":large]
+                                    }
+                                    rows.append(row)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("layer-comparison.json"))
+            pet.gaze = .zero; setAppearanceTheme("day")
+        }
         let open = raster("idle",0,.desktop,88)
         try require(open != raster("idle",35.0/30,.desktop,88),"blink state did not change pixels")
         // The same empty edge PNG must still repaint when tracking metadata changes.
@@ -186,6 +269,33 @@ extension CompanionRuntime {
             "image_cache_bytes":skinStore.cachedImageBytes,
             "conditions":"isolated demo / desktop 48pt / day / 30fps / no external clients / 12 seconds"]
         try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("native-check.json"))
+        // A valid immutable package can still suffer a later I/O failure.
+        // Verify the existing vector fallback animates rather than using the
+        // missing authored frame as proof that custom pixels were drawn.
+        if let path = appearancePose(for: .desktop)?.clips["idle"]?.frames.first,
+           let url = skinStore.resourceURL(path) {
+            let bytes = try Data(contentsOf: url)
+            try FileManager.default.removeItem(at: url)
+            defer { try? bytes.write(to: url) }
+            skinStore.releaseImageCache()
+            let fallback = GraphicButton(kind: .pet, runtime: self)
+            fallback.frame = NSRect(x: 0, y: 0, width: 48, height: 48)
+            fallback.placement = .desktop; fallback.clip = "idle"; fallback.clipElapsed = 0
+            fallback.elapsed = 0; fallback.refreshPetArtwork()
+            let center = fallback.artworkPixelData
+            fallback.gaze = NSPoint(x: 1, y: 1); fallback.refreshPetArtwork()
+            try require(center != fallback.artworkPixelData, "missing asset froze vector gaze")
+            fallback.gaze = .zero; fallback.elapsed = 5.1; fallback.refreshPetArtwork()
+            try require(center != fallback.artworkPixelData, "missing asset froze vector blink")
+            fallback.elapsed = 0; fallback.responding = true; fallback.refreshPetArtwork()
+            try require(center != fallback.artworkPixelData, "missing asset froze vector response")
+            fallback.responding = false; fallback.refreshPetArtwork()
+            try require(center == fallback.artworkPixelData, "vector did not return to neutral pose")
+            try bytes.write(to: url)
+            try await Task.sleep(nanoseconds: 550_000_000)
+            fallback.refreshPetArtwork()
+            try require(center != fallback.artworkPixelData, "neutral fallback did not recover restored authored asset")
+        }
         print("Phoebe native check passed: \(checks) theme/placement/size combinations, tracking states, transparent endpoints, dedup and performance sample")
     }
 }

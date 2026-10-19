@@ -3,7 +3,7 @@
   "id": "builtin.agent.codexDesktop",
   "name": "Codex",
   "bundleIdentifier": "com.openai.codex",
-  "version": "0.6.0",
+  "version": "0.7.1",
   "clientInterface": "desktop",
   "workEnd": "codexDesktop",
   "adapter": {
@@ -12,7 +12,8 @@
     "protocolVersion": 1,
     "capabilities": [
       "monitor",
-      "feedback"
+      "feedback",
+      "visit"
     ],
     "configuration": {}
   }

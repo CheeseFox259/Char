@@ -19,6 +19,11 @@ struct ObservationGenerationChecks {
         try check(canonical.enabled.contains(.codexDesktop), "native provider hid the original Codex bubble")
         try check(!canonical.localEnabled.contains(.codexDesktop), "native provider competes with legacy transcript observations")
         try check(!canonical.accepts(.codexDesktop, from: legacy), "old transcript batch survived provider replacement")
+        let initial = ObservationEvent(key: SessionKey(workEnd: .codexDesktop, nativeID: "first-native-snapshot"),
+            target: SessionTarget(bundleIdentifier: "fixture"), timestamp: now.addingTimeInterval(0.5), state: .stopped(.question))
+        try check(canonical.acceptsPlugin(initial, monitoringStartedAt: now.addingTimeInterval(0.25)), "live provider's first event was lost at the later takeover cutoff")
+        try check(canonical.acceptsPlugin(initial, monitoringStartedAt: initial.timestamp.addingTimeInterval(0.0005)), "millisecond native timestamp was discarded against precise host clock")
+        try check(!canonical.acceptsPlugin(initial, monitoringStartedAt: nil), "unbound old event bypassed the activation cutoff")
         canonical.configure(enabled: [.codexDesktop], at: now.addingTimeInterval(2))
         try check(canonical.localEnabled.contains(.codexDesktop), "restoring built-in provider did not restore transcript observations")
         let router = AttentionRouter(startedAt: now, settings: CharSettings(filterSeconds: 0))
