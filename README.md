@@ -82,6 +82,8 @@ CLI 支持 **Warp** 和 **Warp + tmux**。其他终端也可通过自定义插�
 
 [MiniMax CLI/Desktop 示例](examples/integrations/minimax-code/README.md)包含成品包和源码。详细接口见 [插件开发指南](docs/plugin-development.md)。第三方插件会运行本机代码，请仅导入可信来源。
 
+[Antigravity CLI 插件](integrations/antigravity/README.md)提供独立测试包，监控终端版 `agy` 的运行、轮次结束和失败状态，无需重装 Char。
+
 ## 换个桌宠
 
 <p align="center"><img src="docs/assets/feibi-companion-demo.png" width="520" alt="菲比形象与 Claude、Codex、pi、Kimi 四个图标气泡" /></p>

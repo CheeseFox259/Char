@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 3,
+  "id": "com.char.integration.antigravity-cli",
+  "name": "Antigravity CLI",
+  "version": "0.1.0",
+  "bundleIdentifier": "dev.warp.WarpOss",
+  "clientInterface": "cli",
+  "workEnd": "com.char.integration.antigravity-cli",
+  "icon": "icons/client.png",
+  "returnAdapter": "application",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "lifecycle"
+    ],
+    "configuration": {}
+  }
+}
