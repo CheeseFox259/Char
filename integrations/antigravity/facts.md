@@ -1,7 +1,9 @@
-# Antigravity CLI 接入事实
+# Antigravity CLI / Desktop 接入事实
 
-- 客户端是 Google Antigravity CLI，可执行文件 `agy`，本机版本 `1.5.17`。清单使用本机 Warp OSS 的 `dev.warp.WarpOss`（应用 Info.plist），它是承载终端而非 Agent 身份；插件 ID 和动态工作端均为 `com.char.integration.antigravity-cli`。
-- [Google 官方 Hook 文档](https://antigravity.google/docs/hooks)的 CLI 章节声明全局 Hook 位于 `~/.gemini/config/hooks.json`，命令读 stdin JSON，CLI 通过 `/hooks` 显示加载状态。与 App 和 IDE 共用该配置，因此按 `transcriptPath` 限定 CLI 数据根。`agy plugin validate --strict` 对实际生成的 Hook 声明通过；这不证明真实会话已运行 Hook。
-- `conversationId` 是文档定义的 UUID。本机已确认存在 `~/.gemini/antigravity-cli/brain/<UUID>/.system_generated/logs/transcript.jsonl`；只检查路径，不读文件。仅接受 UUID 与此路径对应的事件。官方字段没有通用父/子标记；同路径格式的子会话行为未查证，不宣称完整子会话识别。
-- [模拟样本](fixtures/pre-invocation.json)根据官方字段构建，提示词是测试哨兵。`PreInvocation` 在模型调用前发生。`Stop` 的 `fullyIdle` 必须是 `true` 才报告停止；`terminationReason` 用文档里的 `model_stop`、`error`、`max_steps_exceeded`；其他非空原因只记为未分类，不通过错误正文猜测。没有已证实的提问、审批、关闭或准确导航信号。
-- 官方 [Antigravity 产品页](https://antigravity.google/)的 `rel=icon` 指向 [品牌 PNG](https://antigravity.google/assets/image/antigravity-logo.png)。2026-11-25 取得并打开核对，276×276；源文件与成品 SHA-256 均为 `193ba1805de11c23cd0c7a1df92aa0a886708e57350f6f7766100afe5befed73`。终端角标由 Char 添加。
+- CLI 可执行文件为 `agy`，本次版本 `1.5.18`；插件 ID 与工作端为 `com.char.integration.antigravity-cli`。承载终端默认为 Warp OSS，它不是 Agent 身份。
+- Desktop 的 `/Applications/Antigravity.app/Contents/Info.plist` 报告 bundle `com.google.antigravity`、版本 `2.35.2`；插件 ID 与工作端为 `com.char.integration.antigravity-desktop`。应用级跳转只激活该 App，不宣称定位具体聊天。
+- [Google 官方 Hook 文档](https://antigravity.google/docs/hooks)声明全局配置为 `~/.gemini/config/hooks.json`，`conversationId` 为 UUID，`transcriptPath` 位于 `<app_data_dir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`；实测本机 `Antigravity.app` 2.35.2 与 `agy` 1.5.18 的 `BuildHookArgsCommon` 均调用 `GetFullTranscriptPath`，实际传入同目录下的 `transcript_full.jsonl`。App 的根是 `~/.gemini/antigravity`，CLI 是 `~/.gemini/antigravity-cli`，IDE 是 `~/.gemini/antigravity-ide`。适配器同时接受这两个日志文件名且只匹配所选根，不把 CLI、Desktop 或 IDE 混为同一工作端。
+- 同文档的“Schema and file format”与“Matcher”章节明确：`PreToolUse` / `PostToolUse` 使用 `matcher` 与嵌套 `hooks` 数组，而 `SessionStart`、`PreInvocation`、`PostInvocation`、`Stop` 等生命周期 Hook 在 App 与 CLI 中均直接将处理程序数组放在事件键下（`[{"type":"command",...}]`），不使用嵌套 `hooks` 包装。2026-11-27 真实 Desktop 2.35.2 验证中，嵌套 `hooks` 包装以及仅匹配 `transcript.jsonl` 导致未产生任何事件；两项修正后，用户报告 Desktop 实机复验全部通过。
+- `PreInvocation` 在模型调用前发生。`Stop` 仅在 `fullyIdle: true` 时映射停止；实机 `NewStopHook` 传入去除 `EXECUTOR_TERMINATION_REASON_` 前缀的枚举名（内置文档 `hooks.md` 与二进制一致），因此将 `NO_TOOL_CALL` / `model_stop` 映射为轮次结束，将 `ERROR` / `MAX_INVOCATIONS` / `MAX_FORCED_INVOCATIONS` / `MAX_TOKEN_BUDGET_EXCEEDED` / `error` / `max_steps_exceeded` 映射为失败，其他非空原因（如 `USER_CANCELED`）为未分类。没有已证实的审批、提问、关闭或准确会话导航信号。
+- 两端共用全局 `hooks.json`，但各自写不同具名条目、版本化 helper 和 Unix 数据报套接字。Char Support 下的共同维护锁串行读改写；一端卸载不影响另一端，原子写入与前次备份保留外部修改防护。
+- 图标沿用[官方产品页](https://antigravity.google/)的 `rel=icon` 所引用[品牌 PNG](https://antigravity.google/assets/image/antigravity-logo.png)，2026-11-25 已打开核对，276×276；源文件与两个成品 SHA-256 均为 `193ba1805de11c23cd0c7a1df92aa0a886708e57350f6f7766100afe5befed73`。Desktop 的 `icon.icns` 与该产品身份一致，本次未用它替换已确认 PNG。

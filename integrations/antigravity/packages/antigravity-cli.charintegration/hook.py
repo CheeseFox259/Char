@@ -15,8 +15,11 @@ def event_from(payload, hook, cli_root, timestamp):
     if not isinstance(native_id, str) or not UUID.fullmatch(native_id):
         return None
     transcript = payload.get('transcriptPath')
-    expected = cli_root / 'brain' / native_id / '.system_generated/logs/transcript.jsonl'
-    if not isinstance(transcript, str) or Path(transcript) != expected:
+    logs_dir = cli_root / 'brain' / native_id / '.system_generated/logs'
+    if not isinstance(transcript, str) or Path(transcript) not in (
+        logs_dir / 'transcript.jsonl',
+        logs_dir / 'transcript_full.jsonl',
+    ):
         return None
     event = {'nativeID': native_id, 'timestamp': timestamp, 'state': 'running'}
     if hook == 'Stop':
@@ -24,8 +27,16 @@ def event_from(payload, hook, cli_root, timestamp):
         if payload.get('fullyIdle') is not True or not isinstance(reason, str) or not reason:
             return None
         event['state'] = 'stopped'
-        event['reason'] = {'model_stop': 'turnEnded', 'error': 'failure',
-                           'max_steps_exceeded': 'failure'}.get(reason, 'unclassified')
+        event['reason'] = {
+            'model_stop': 'turnEnded',
+            'NO_TOOL_CALL': 'turnEnded',
+            'error': 'failure',
+            'ERROR': 'failure',
+            'max_steps_exceeded': 'failure',
+            'MAX_INVOCATIONS': 'failure',
+            'MAX_FORCED_INVOCATIONS': 'failure',
+            'MAX_TOKEN_BUDGET_EXCEEDED': 'failure',
+        }.get(reason, 'unclassified')
     return event
 
 

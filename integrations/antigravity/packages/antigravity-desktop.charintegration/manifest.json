@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 3,
+  "id": "com.char.integration.antigravity-desktop",
+  "name": "Antigravity Desktop",
+  "version": "0.1.0",
+  "bundleIdentifier": "com.google.antigravity",
+  "clientInterface": "desktop",
+  "workEnd": "com.char.integration.antigravity-desktop",
+  "icon": "icons/client.png",
+  "returnAdapter": "application",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "lifecycle"
+    ],
+    "configuration": {}
+  }
+}
