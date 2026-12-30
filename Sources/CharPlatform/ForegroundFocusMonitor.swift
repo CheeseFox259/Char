@@ -19,7 +19,7 @@ import Foundation
     private let configuration: Configuration
     private let screenCountProvider: @MainActor () -> Int
     private let frontmostPIDProvider: @MainActor () -> Int32?
-    private let snapshotReader: @Sendable (Int32) -> ForegroundDisplaySnapshot?
+    private let snapshotReader: @Sendable (Int32, [DisplayGeometry], ForegroundDisplaySnapshot.Source) -> ForegroundDisplaySnapshot?
     private let trustProvider: @Sendable () -> Bool
     private let onSnapshot: @MainActor (ForegroundDisplaySnapshot?) -> Void
 
@@ -41,7 +41,22 @@ import Foundation
         self.screenCountProvider = screenCountProvider
         self.frontmostPIDProvider = frontmostPIDProvider
         self.trustProvider = trustProvider
-        self.snapshotReader = snapshotReader ?? { pid in Self.readDisplaySnapshot(processID: pid) }
+        if let snapshotReader {
+            self.snapshotReader = { pid, _, source in
+                guard let snap = snapshotReader(pid) else { return nil }
+                return ForegroundDisplaySnapshot(
+                    processID: snap.processID,
+                    bounds: snap.bounds,
+                    displayID: snap.displayID,
+                    observedAt: snap.observedAt,
+                    source: source
+                )
+            }
+        } else {
+            self.snapshotReader = { pid, displays, source in
+                Self.readDisplaySnapshot(processID: pid, displays: displays, source: source)
+            }
+        }
         self.onSnapshot = onSnapshot
     }
 
@@ -64,16 +79,16 @@ import Foundation
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileTarget() }
+            MainActor.assumeIsolated { self?.reconcileTarget(forceRefresh: true, source: .activation) }
         }
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileTarget(forceRefresh: true) }
+            MainActor.assumeIsolated { self?.reconcileTarget(forceRefresh: true, invalidateDisplays: true, source: .refresh) }
         }
-        reconcileTarget(forceRefresh: true)
+        reconcileTarget(forceRefresh: true, invalidateDisplays: true, source: .refresh)
     }
 
     public func stop() {
@@ -93,75 +108,85 @@ import Foundation
     }
 
     /// Explicitly trigger a target/geometry refresh (also used by deterministic tests).
-    public func refreshNow() {
-        reconcileTarget(forceRefresh: true)
+    public func refreshNow(source: ForegroundDisplaySnapshot.Source = .refresh) {
+        reconcileTarget(forceRefresh: true, source: source)
     }
 
-    private func reconcileTarget(forceRefresh: Bool = false) {
+    private func reconcileTarget(forceRefresh: Bool = false, invalidateDisplays: Bool = false, source: ForegroundDisplaySnapshot.Source = .refresh) {
         guard running else { return }
         guard screenCountProvider() > 1, let pid = frontmostPIDProvider(), pid > 0 else {
             activeObservedPID = nil
-            worker?.observe(processID: nil, forceRefresh: false)
+            worker?.observe(processID: nil, forceRefresh: false, invalidateDisplays: invalidateDisplays, source: source)
             return
         }
         activeObservedPID = pid
-        worker?.observe(processID: pid, forceRefresh: forceRefresh)
+        worker?.observe(processID: pid, forceRefresh: forceRefresh, invalidateDisplays: invalidateDisplays, source: source)
     }
 
-    nonisolated private static func readDisplaySnapshot(processID: Int32) -> ForegroundDisplaySnapshot? {
-        guard processID > 0 else { return nil }
-        let axBounds: CGRect? = {
-            guard AXIsProcessTrusted() else { return nil }
-            let app = AXUIElementCreateApplication(processID)
-            AXUIElementSetMessagingTimeout(app, 0.1)
-            var focused: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
-                  let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-            let window = focused as! AXUIElement
-            AXUIElementSetMessagingTimeout(window, 0.1)
-            var posValue: CFTypeRef?
-            var sizeValue: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posValue) == .success,
-                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
-                  let posValue, let sizeValue,
-                  CFGetTypeID(posValue) == AXValueGetTypeID(),
-                  CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
-            var position = CGPoint.zero
-            var size = CGSize.zero
-            guard AXValueGetValue(posValue as! AXValue, .cgPoint, &position),
-                  AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
-            return CGRect(origin: position, size: size)
-        }()
-
-        var count: UInt32 = 0
-        var displays: [DisplayGeometry] = []
-        if CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 {
-            var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-            if CGGetActiveDisplayList(count, &ids, &count) == .success {
-                displays = ids.prefix(Int(count)).map { DisplayGeometry(id: $0, bounds: CGDisplayBounds($0)) }
-            }
+    nonisolated private static func fallbackWindows(for processID: Int32) -> [WindowGeometry] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
         }
+        var result: [WindowGeometry] = []
+        result.reserveCapacity(8)
+        for window in list {
+            guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pid == processID,
+                  let number = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let dict = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary) else { continue }
+            let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            result.append(WindowGeometry(processID: pid, number: number, layer: layer, bounds: rect, alpha: alpha))
+        }
+        return result
+    }
 
-        let bounds = DisplayFocusGeometry.windowBounds(axBounds: axBounds, processID: processID, displays: displays, windows: {
-            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            return list.compactMap { window in
-                guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                      let number = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                      let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                      let dict = window[kCGWindowBounds as String] as? [String: CGFloat],
-                      let rect = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return nil }
-                let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-                return WindowGeometry(processID: pid, number: number, layer: layer, bounds: rect, alpha: alpha)
-            }
-        }())
+    nonisolated private static func readDisplaySnapshot(
+        processID: Int32,
+        displays: [DisplayGeometry],
+        source: ForegroundDisplaySnapshot.Source
+    ) -> ForegroundDisplaySnapshot? {
+        guard processID > 0 else { return nil }
+        return autoreleasepool {
+            let axBounds: CGRect? = {
+                guard AXIsProcessTrusted() else { return nil }
+                let app = AXUIElementCreateApplication(processID)
+                AXUIElementSetMessagingTimeout(app, 0.1)
+                var focused: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+                      let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+                let window = focused as! AXUIElement
+                AXUIElementSetMessagingTimeout(window, 0.1)
+                var posValue: CFTypeRef?
+                var sizeValue: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posValue) == .success,
+                      AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeValue) == .success,
+                      let posValue, let sizeValue,
+                      CFGetTypeID(posValue) == AXValueGetTypeID(),
+                      CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
+                var position = CGPoint.zero
+                var size = CGSize.zero
+                guard AXValueGetValue(posValue as! AXValue, .cgPoint, &position),
+                      AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else { return nil }
+                return CGRect(origin: position, size: size)
+            }()
 
-        let displayID = bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: displays) }
-        return ForegroundDisplaySnapshot(
-            processID: processID,
-            bounds: bounds,
-            displayID: displayID,
-            observedAt: ProcessInfo.processInfo.systemUptime
-        )
+            let bounds = DisplayFocusGeometry.windowBounds(
+                axBounds: axBounds,
+                processID: processID,
+                displays: displays,
+                windows: Self.fallbackWindows(for: processID)
+            )
+            let displayID = bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: displays) }
+            return ForegroundDisplaySnapshot(
+                processID: processID,
+                bounds: bounds,
+                displayID: displayID,
+                observedAt: ProcessInfo.processInfo.systemUptime,
+                source: source
+            )
+        }
     }
 
     deinit {
@@ -173,12 +198,15 @@ private final class Worker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Char.platform.focus-monitor", qos: .utility)
     private let configuration: ForegroundFocusMonitor.Configuration
     private let trustProvider: @Sendable () -> Bool
-    private let snapshotReader: @Sendable (Int32) -> ForegroundDisplaySnapshot?
+    private let snapshotReader: @Sendable (Int32, [DisplayGeometry], ForegroundDisplaySnapshot.Source) -> ForegroundDisplaySnapshot?
     private let deliver: @Sendable (ForegroundDisplaySnapshot?) -> Void
 
     private var stopped = false
     private var currentPID: Int32?
+    private var cachedDisplays: [DisplayGeometry] = []
+    private var lastDeliveredKey: (processID: Int32, displayID: UInt32?)?
     private var coalescePending = false
+    private var pendingSource: ForegroundDisplaySnapshot.Source = .geometryChange
     private var lastSampleAt: TimeInterval = 0
     private var fallbackTimer: DispatchSourceTimer?
 
@@ -191,7 +219,7 @@ private final class Worker: @unchecked Sendable {
     init(
         configuration: ForegroundFocusMonitor.Configuration,
         trustProvider: @escaping @Sendable () -> Bool,
-        snapshotReader: @escaping @Sendable (Int32) -> ForegroundDisplaySnapshot?,
+        snapshotReader: @escaping @Sendable (Int32, [DisplayGeometry], ForegroundDisplaySnapshot.Source) -> ForegroundDisplaySnapshot?,
         deliver: @escaping @Sendable (ForegroundDisplaySnapshot?) -> Void
     ) {
         self.configuration = configuration
@@ -224,11 +252,17 @@ private final class Worker: @unchecked Sendable {
         _ = ready.wait(timeout: .now() + 0.5)
     }
 
-    func observe(processID: Int32?, forceRefresh: Bool) {
+    func observe(processID: Int32?, forceRefresh: Bool, invalidateDisplays: Bool = false, source: ForegroundDisplaySnapshot.Source = .refresh) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
+            if invalidateDisplays || self.cachedDisplays.isEmpty {
+                self.cachedDisplays = Self.activeDisplays()
+            }
             let changed = self.currentPID != processID
             self.currentPID = processID
+            if changed {
+                self.lastDeliveredKey = nil
+            }
             guard let pid = processID else {
                 self.stopFallbackTimer()
                 self.updateAXSubscription(processID: nil)
@@ -245,30 +279,49 @@ private final class Worker: @unchecked Sendable {
                 self.ensureFallbackTimer()
             }
             if changed || forceRefresh {
-                self.requestSample(immediate: true)
+                self.requestSample(immediate: true, source: source)
             }
         }
     }
 
-    func notifyAXEvent() {
+    private static func activeDisplays() -> [DisplayGeometry] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return ids.prefix(Int(count)).map { DisplayGeometry(id: $0, bounds: CGDisplayBounds($0)) }
+    }
+
+    func notifyAXEvent(notification: String) {
+        let isFocusChange = (notification == kAXFocusedWindowChangedNotification || notification == kAXMainWindowChangedNotification)
         queue.async { [weak self] in
-            self?.requestSample(immediate: false)
+            self?.requestSample(immediate: isFocusChange, source: isFocusChange ? .windowFocus : .geometryChange)
         }
     }
 
-    private func requestSample(immediate: Bool) {
+    private func deliverIfNeeded(_ snapshot: ForegroundDisplaySnapshot?, for pid: Int32, source: ForegroundDisplaySnapshot.Source) {
+        guard !stopped, currentPID == pid else { return }
+        let key = (processID: pid, displayID: snapshot?.displayID)
+        if source == .geometryChange, let last = lastDeliveredKey, last.processID == key.processID, last.displayID == key.displayID {
+            return
+        }
+        lastDeliveredKey = key
+        deliver(snapshot)
+    }
+
+    private func requestSample(immediate: Bool, source: ForegroundDisplaySnapshot.Source) {
         guard !stopped, let pid = currentPID else { return }
+        if cachedDisplays.isEmpty { cachedDisplays = Self.activeDisplays() }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - lastSampleAt
         if immediate || elapsed >= configuration.coalesceInterval {
             lastSampleAt = now
             coalescePending = false
-            let snapshot = snapshotReader(pid)
-            if !stopped, currentPID == pid {
-                deliver(snapshot)
-            }
+            let snapshot = snapshotReader(pid, cachedDisplays, source)
+            deliverIfNeeded(snapshot, for: pid, source: source)
             return
         }
+        pendingSource = source
         guard !coalescePending else { return }
         coalescePending = true
         let delay = max(0.01, configuration.coalesceInterval - elapsed)
@@ -276,11 +329,10 @@ private final class Worker: @unchecked Sendable {
             guard let self, !self.stopped else { return }
             self.coalescePending = false
             guard let activePID = self.currentPID else { return }
+            let effectiveSource = self.pendingSource
             self.lastSampleAt = ProcessInfo.processInfo.systemUptime
-            let snapshot = self.snapshotReader(activePID)
-            if !self.stopped, self.currentPID == activePID {
-                self.deliver(snapshot)
-            }
+            let snapshot = self.snapshotReader(activePID, self.cachedDisplays, effectiveSource)
+            self.deliverIfNeeded(snapshot, for: activePID, source: effectiveSource)
         }
     }
 
@@ -294,9 +346,9 @@ private final class Worker: @unchecked Sendable {
             if self.trustProvider() {
                 self.stopFallbackTimer()
                 self.updateAXSubscription(processID: pid)
-                self.requestSample(immediate: true)
+                self.requestSample(immediate: true, source: .refresh)
             } else {
-                self.requestSample(immediate: false)
+                self.requestSample(immediate: false, source: .geometryChange)
             }
         }
         fallbackTimer = timer
@@ -322,10 +374,10 @@ private final class Worker: @unchecked Sendable {
             }
             guard !self.stopped, let pid = processID, pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return }
             var created: AXObserver?
-            let callback: AXObserverCallback = { _, _, _, refcon in
+            let callback: AXObserverCallback = { _, _, notification, refcon in
                 guard let refcon else { return }
                 let owner = Unmanaged<Worker>.fromOpaque(refcon).takeUnretainedValue()
-                owner.notifyAXEvent()
+                owner.notifyAXEvent(notification: notification as String)
             }
             guard AXObserverCreate(pid, callback, &created) == .success, let observer = created else { return }
             let element = AXUIElementCreateApplication(pid)

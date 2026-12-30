@@ -62,21 +62,23 @@ public final class AttentionRouter {
     private let startedAt: Date
     private var now: Date
     private var settings: CharSettings
-    private var sessions: [SessionKey: Session] = [:]
-    private var items: [SessionKey: AttentionItem] = [:]
+    private var sessions: [SessionKey: Session] = [:] { didSet { cachedSnapshot = nil } }
+    private var items: [SessionKey: AttentionItem] = [:] { didSet { cachedSnapshot = nil } }
     private var focus = FocusContext()
     private var focusVerifiedAt = Date.distantPast
-    private var hold: HoldSnapshot?
-    private var navigationFeedback: NavigationOutcome?
+    private var hold: HoldSnapshot? { didSet { cachedSnapshot = nil } }
+    private var navigationFeedback: NavigationOutcome? { didSet { cachedSnapshot = nil } }
     private var feedback = AttentionFeedback()
     private var effects: [AttentionEffect] = []
-    private var inlineFeedback = InlineFeedbackLifecycle()
+    private var inlineFeedback = InlineFeedbackLifecycle() { didSet { cachedSnapshot = nil } }
+    private var cachedSnapshot: AttentionSnapshot?
 
     public init(startedAt: Date = Date(), settings: CharSettings = CharSettings()) {
         self.startedAt = startedAt; self.now = startedAt; self.settings = settings.normalized()
     }
 
     public var snapshot: AttentionSnapshot {
+        if let cachedSnapshot { return cachedSnapshot }
         let ends = Set(sessions.keys.map(\.workEnd)).union(items.keys.map(\.workEnd)).sorted()
         let bubbles = ends.compactMap { end -> AttentionBubble? in
             let queue = items.values.filter { $0.key.workEnd == end }.sorted(by: Self.precedes)
@@ -89,7 +91,9 @@ public final class AttentionRouter {
             return queue.isEmpty && running == 0 && pending == 0 ? nil
                 : AttentionBubble(workEnd: end, items: queue, runningCount: running, pendingCount: pending)
         }
-        return AttentionSnapshot(bubbles: bubbles, hold: hold, navigationFeedback: navigationFeedback, inlineWindow: inlineFeedback.window)
+        let result = AttentionSnapshot(bubbles: bubbles, hold: hold, navigationFeedback: navigationFeedback, inlineWindow: inlineFeedback.window)
+        cachedSnapshot = result
+        return result
     }
 
     /// Earliest future moment when a pending filter, reminder batch, escalation or Hold grace expires.

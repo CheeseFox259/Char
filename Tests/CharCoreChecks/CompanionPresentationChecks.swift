@@ -84,5 +84,46 @@ func companionPresentationChecks() throws {
     reordered.beginDrag(at: 6)
     reordered.commitDrag(from: dragged, to: origin, placement: .left, playback: CompanionPlayback(departure: 0.1, arrival: 0.16), at: 6)
     try check(reordered.sample(at: 6, reduced: false).frame == dragged, "edge commit jumped back to pre-drag position")
+
+    // Fast-path DisplaySwitchIntent: directActivation migrates immediately when settled,
+    // windowFocus uses 0.10s dwell, and Space/visibility holds strictly block all intents.
+    var fastDisplay = CompanionPresentation()
+    try checkEqual(fastDisplay.focusedDisplay("right", current: "left", at: 10.0, intent: .directActivation), "right")
+    fastDisplay.spaceChanged(at: 10.1)
+    try check(fastDisplay.focusedDisplay("right", current: "left", at: 10.2, intent: .directActivation) == nil, "directActivation bypassed Space hold")
+    try check(fastDisplay.focusedDisplay("right", current: "left", at: 10.2, intent: .windowFocus) == nil, "windowFocus bypassed Space hold")
+    let remainAfterSpace = fastDisplay.remainingDisplaySettleDelay(proposed: "right", current: "left", at: 10.2, intent: .directActivation)
+    try check(remainAfterSpace != nil && remainAfterSpace! > 0.4 && remainAfterSpace! < 0.5, "unexpected remaining settle delay during Space hold")
+    try checkEqual(fastDisplay.focusedDisplay("right", current: "left", at: 10.7, intent: .directActivation), "right")
+    try check(fastDisplay.focusedDisplay("right", current: "left", at: 11.0, intent: .windowFocus) == nil)
+    try check(fastDisplay.focusedDisplay("right", current: "left", at: 11.05, intent: .windowFocus) == nil)
+    try checkEqual(fastDisplay.focusedDisplay("right", current: "left", at: 11.11, intent: .windowFocus), "right")
+
+    // A -> B -> A mid-departure reversal switches directly to arrival without completing departure.
+    var reversal = CompanionPresentation()
+    let screenA = CGRect(x: 0, y: 0, width: 420, height: 420)
+    let screenB = CGRect(x: 1000, y: 0, width: 420, height: 420)
+    reversal.move(to: screenA, placement: .desktop, animated: false, playback: CompanionPlayback(departure: 0.2, arrival: 0.2), at: 0)
+    reversal.move(to: screenB, placement: .desktop, animated: true, playback: CompanionPlayback(departure: 0.2, arrival: 0.2), at: 1.0)
+    _ = reversal.sample(at: 1.05, reduced: false)
+    reversal.move(to: screenA, placement: .desktop, animated: true, playback: CompanionPlayback(departure: 0.2, arrival: 0.2), at: 1.06)
+    let reversedPose = reversal.sample(at: 1.07, reduced: false)
+    try check(reversedPose.clip == "arrive" && reversedPose.frame == screenA, "mid-departure reversal did not pivot directly to arrival")
+
+    // AttentionRouter.snapshot cache stays strictly consistent across mutations.
+    let routerTime = Date(timeIntervalSince1970: 123_456)
+    let cachedRouter = AttentionRouter(startedAt: routerTime, settings: CharSettings(filterSeconds: 0))
+    let s1 = cachedRouter.snapshot
+    let s2 = cachedRouter.snapshot
+    try checkEqual(s1, s2)
+    let key = SessionKey(workEnd: .pi, nativeID: "cache-check-1")
+    cachedRouter.ingest([ObservationEvent(key: key, target: SessionTarget(bundleIdentifier: "dev.warp.Warp-Stable"), timestamp: routerTime, state: .running)])
+    try check(cachedRouter.snapshot != s1, "snapshot cache did not invalidate on running ingest")
+    cachedRouter.ingest([ObservationEvent(key: key, target: SessionTarget(bundleIdentifier: "dev.warp.Warp-Stable"), timestamp: routerTime.addingTimeInterval(0.01), state: .stopped(.question))])
+    cachedRouter.advance(to: routerTime.addingTimeInterval(0.01))
+    try checkEqual(cachedRouter.snapshot.bubbles.first?.head?.reason, .question)
+    cachedRouter.ignoreNext(for: .pi)
+    try check(cachedRouter.snapshot.bubbles.first?.head == nil, "snapshot cache did not invalidate on ignoreNext")
+
     print("Companion presentation: continuous drag, continuous Space visibility, duplicate notifications and animation ownership passed")
 }

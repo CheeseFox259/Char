@@ -77,7 +77,10 @@ import CharPlatform
     private var offset = 0
     private var orbitUntil: TimeInterval = 0
     var orbitOffset: Int { offset }
-    var isClockRunning: Bool { clock != nil }
+    var isClockRunning: Bool {
+        if #available(macOS 14.0, *), activeDisplayLinkStorage != nil { return true }
+        return clock != nil
+    }
     private var scrollPolicy = CompanionScrollPolicy()
     private var presentation = CompanionPresentation()
     private var occlusionObserver: NSObjectProtocol?
@@ -85,7 +88,13 @@ import CharPlatform
     private var localMouseMonitor: Any?
     private var idleFrameTimer: Timer?
     private var idleFrameInterval: TimeInterval = 0
+    private var idleDisplayLinkStorage: AnyObject?
+    private var activeDisplayLinkStorage: AnyObject?
+    private var idleDisplayLinkFPS: Double = 0
     private var growthTimer: Timer?
+    private var trimTimer: Timer?
+    private var cachedExpandedWindowFrame: NSRect = .zero
+    private var hasCompletedInitialRefresh = false
     // Isolated performance replay only; never changes the system pointer.
     var performancePointer: ((TimeInterval) -> NSPoint)? {
         didSet { if performancePointer != nil { ensureClock() } }
@@ -170,11 +179,17 @@ import CharPlatform
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
         idleFrameTimer?.invalidate()
         growthTimer?.invalidate()
+        trimTimer?.invalidate()
+        if #available(macOS 14.0, *) {
+            (activeDisplayLinkStorage as? CADisplayLink)?.invalidate()
+            (idleDisplayLinkStorage as? CADisplayLink)?.invalidate()
+        }
     }
     func dispose() {
-        clock?.invalidate(); clock = nil
-        idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+        stopActiveClock()
+        stopIdleClock()
         growthTimer?.invalidate(); growthTimer = nil
+        trimTimer?.invalidate(); trimTimer = nil
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor); self.globalMouseMonitor = nil }
         if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor); self.localMouseMonitor = nil }
         burstLayers.forEach { $0.removeFromSuperlayer() }; burstLayers.removeAll()
@@ -198,9 +213,10 @@ import CharPlatform
     }
 
     private func handleAmbientPointerMove() {
-        guard clock == nil, let window, window.isVisible else { return }
+        guard !isClockRunning, let window, window.isVisible else { return }
         let screenPoint = NSEvent.mouseLocation
-        guard window.frame.insetBy(dx: -36, dy: -36).contains(screenPoint) else {
+        let watchFrame = cachedExpandedWindowFrame.isEmpty ? window.frame.insetBy(dx: -36, dy: -36) : cachedExpandedWindowFrame
+        guard watchFrame.contains(screenPoint) else {
             if !window.ignoresMouseEvents { window.ignoresMouseEvents = true }
             return
         }
@@ -228,9 +244,38 @@ import CharPlatform
     private func occlusionChanged() {
         guard let window else { return }
         trace("occlusion")
-        presentation.visibilityChanged(window.occlusionState.contains(.visible), at: ProcessInfo.processInfo.systemUptime)
+        let isVisible = window.occlusionState.contains(.visible)
+        presentation.visibilityChanged(isVisible, at: ProcessInfo.processInfo.systemUptime)
         syncAmbientParticles()
-        updatePresentation(); ensureClock()
+        updatePresentation()
+        if isVisible {
+            scheduleTransientTrim(occluded: false)
+            ensureClock()
+        } else {
+            stopActiveClock()
+            stopIdleClock()
+            scheduleTransientTrim(occluded: true)
+        }
+    }
+    private func scheduleTransientTrim(occluded: Bool) {
+        trimTimer?.invalidate(); trimTimer = nil
+        guard !runtime.demo else { return }
+        let delay: TimeInterval = occluded ? 8.0 : 25.0
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.trimTimer = nil
+                guard !self.isClockRunning, self.runtime.settingsWindow == nil else { return }
+                self.runtime.skinStore?.trimTransientCaches()
+                if occluded || self.window?.occlusionState.contains(.visible) != true {
+                    self.pet.releasePetArtworkCache()
+                    self.runtime.audio.trimIdleCache()
+                }
+            }
+        }
+        timer.tolerance = occluded ? 1.0 : 3.0
+        RunLoop.main.add(timer, forMode: .common)
+        trimTimer = timer
     }
     func prepareSpaceAppearance() {
         presentation.visibilityChanged(false, at: ProcessInfo.processInfo.systemUptime)
@@ -268,6 +313,7 @@ import CharPlatform
         syncAmbientParticles()
         reconcileGrowthClock()
         ensureClock()
+        hasCompletedInitialRefresh = true
     }
     private func layoutVisibleBubbles(animated: Bool = false) {
         let ends = runtime.snapshot.bubbles.map(\.workEnd)
@@ -304,8 +350,9 @@ import CharPlatform
         for button in buttons {
             guard case let .bubble(end) = button.kind else { continue }
             if let target = targets[end] {
+                let bloom = hasCompletedInitialRefresh && !runtime.demo && button.isHidden && !reducedMotion
                 button.presentBubble(frame: target.0, miniature: target.1, visible: true,
-                                     animated: animated && !reducedMotion, orbitCenter: center)
+                                     animated: animated && !reducedMotion, orbitCenter: center, bloom: bloom)
             } else {
                 button.presentBubble(frame: NSRect(x: foldingCenter.x - 9, y: foldingCenter.y - 9, width: 18, height: 18),
                                      miniature: true, visible: false, animated: animated && !reducedMotion, orbitCenter: center)
@@ -463,13 +510,24 @@ import CharPlatform
         runtime.appearanceEvent("spaceChanged")
         updatePresentation(); ensureClock()
     }
-    func selectFocusedDisplay(_ proposed: String?, current: String) -> String? {
+    func selectFocusedDisplay(_ proposed: String?, current: String, intent: DisplaySwitchIntent = .passive) -> String? {
         if proposed != lastFocusedDisplay {
             lastFocusedDisplay = proposed; trace("focus-display proposed=\(proposed ?? "unknown") current=\(current)")
         }
-        let selected = presentation.focusedDisplay(proposed,current:current,at:ProcessInfo.processInfo.systemUptime)
+        let selected = presentation.focusedDisplay(proposed, current: current, at: ProcessInfo.processInfo.systemUptime, intent: intent)
         if let selected { trace("display-commit target=\(selected)") }
         return selected
+    }
+    func remainingDisplaySettleDelay(proposed: String?, current: String, intent: DisplaySwitchIntent = .passive) -> Double? {
+        presentation.remainingDisplaySettleDelay(proposed: proposed, current: current, at: ProcessInfo.processInfo.systemUptime, intent: intent)
+    }
+    func isFadingSourceBadge() -> Bool { pet.isFadingSourceBadge }
+    func presentedSourceBadgeOpacity() -> CGFloat { pet.presentedSourceBadgeOpacity }
+    func beginBadgeFadeOut(duration: TimeInterval, completion: @escaping @MainActor () -> Void) {
+        pet.beginSourceBadgeFade(duration: duration, completion: completion)
+    }
+    func cancelBadgeFadeOut() {
+        pet.cancelSourceBadgeFade()
     }
     func returnFeedback() {
         emitParticleBurst("returnHome")
@@ -486,9 +544,14 @@ import CharPlatform
         presentation.beginDrag(at: ProcessInfo.processInfo.systemUptime)
         runtime.appearanceEventRevision += 1; updatePresentation()
     }
-    func transition(to frame: NSRect, placement: PetPlacement, animated: Bool, dragCommit: Bool = false) {
-        let playback = CompanionPlayback(departure: runtime.customPetClipDuration(clip: self.placement == .desktop ? "depart" : "edgeHide", placement: self.placement),
-                                         arrival: runtime.customPetClipDuration(clip: placement == .desktop ? "arrive" : "edgePeek", placement: placement))
+    func transition(to frame: NSRect, placement: PetPlacement, animated: Bool, dragCommit: Bool = false, crossDisplay: Bool = false) {
+        let rawDeparture = runtime.customPetClipDuration(clip: self.placement == .desktop ? "depart" : "edgeHide", placement: self.placement)
+        let rawArrival = runtime.customPetClipDuration(clip: placement == .desktop ? "arrive" : "edgePeek", placement: placement)
+        // Cross-display moves leave the screen the user already looked away from
+        // briskly while keeping a lively elastic arrival on the active display.
+        let playback: CompanionPlayback = crossDisplay
+            ? CompanionPlayback(departure: min(rawDeparture ?? 0.08, 0.08), arrival: min(rawArrival ?? 0.22, 0.24))
+            : CompanionPlayback(departure: rawDeparture, arrival: rawArrival)
         runtime.appearanceEventRevision += 1
         if dragCommit {
             trace("drag-commit")
@@ -501,7 +564,10 @@ import CharPlatform
     private func updatePresentation(applyTransform: Bool = true) {
         PerformanceWork.count("presentation_samples")
         let pose = presentation.sample(at: ProcessInfo.processInfo.systemUptime, reduced: reducedMotion)
-        if !pet.isDragging, pose.frame != .zero, window?.frame != pose.frame { window?.setFrame(pose.frame, display: true) }
+        if !pet.isDragging, pose.frame != .zero, window?.frame != pose.frame {
+            window?.setFrame(pose.frame, display: true)
+            cachedExpandedWindowFrame = pose.frame.insetBy(dx: -36, dy: -36)
+        }
         if placement != pose.placement { placement = pose.placement; lastLayout = nil; layoutVisibleBubbles() }
         visualOpacity = CGFloat(pose.opacity); pet.motionScale = CGFloat(pose.scale); pet.spaceTuck = 0
         pet.edgeRetraction = CGFloat(pose.retraction); pet.clip = pose.clip; pet.clipElapsed = pose.clip == "idle" ? pet.elapsed : pose.clipElapsed
@@ -510,43 +576,89 @@ import CharPlatform
         if applyTransform { applySharedTransform() }
         updateDesktopClip()
     }
-    private func ensureClock() {
-        idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
-        guard clock == nil else { return }
-        clock = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.animate() }
+    private func stopActiveClock() {
+        clock?.invalidate(); clock = nil
+        if #available(macOS 14.0, *) {
+            (activeDisplayLinkStorage as? CADisplayLink)?.invalidate()
+            activeDisplayLinkStorage = nil
         }
-        if let clock { RunLoop.main.add(clock, forMode: .common); RunLoop.main.add(clock, forMode: .eventTracking) }
+        lastAnimationTime = nil
+    }
+    private func stopIdleClock() {
+        idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+        if #available(macOS 14.0, *) {
+            (idleDisplayLinkStorage as? CADisplayLink)?.invalidate()
+            idleDisplayLinkStorage = nil
+            idleDisplayLinkFPS = 0
+        }
+    }
+    @objc private func handleActiveDisplayLink(_ link: AnyObject) {
+        animate()
+    }
+    @objc private func handleIdleDisplayLink(_ link: AnyObject) {
+        guard !isClockRunning, window?.occlusionState.contains(.visible) == true, !reducedMotion else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        pet.elapsed = now - epoch
+        if pet.clip == "idle" { pet.clipElapsed = pet.elapsed }
+        pet.refreshPetArtwork()
+    }
+    private func ensureClock() {
+        trimTimer?.invalidate(); trimTimer = nil
+        stopIdleClock()
+        guard !isClockRunning else { return }
+        if #available(macOS 14.0, *) {
+            let link = displayLink(target: self, selector: #selector(handleActiveDisplayLink(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            link.add(to: .main, forMode: .eventTracking)
+            activeDisplayLinkStorage = link
+        } else {
+            clock = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.animate() }
+            }
+            if let clock { RunLoop.main.add(clock, forMode: .common); RunLoop.main.add(clock, forMode: .eventTracking) }
+        }
     }
     private func reconcileLowRateIdleClock() {
-        guard clock == nil, window?.isVisible == true, !reducedMotion else {
-            idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+        guard !isClockRunning, window?.occlusionState.contains(.visible) == true, !reducedMotion else {
+            stopIdleClock()
             return
         }
-        let desiredInterval: TimeInterval? = {
+        let desiredFPS: Double? = {
             if let idleClip = runtime.appearancePose(for: placement)?.clips["idle"], idleClip.totalFrameCount > 1 {
-                let fps = min(24, max(1, idleClip.fps))
-                return 1.0 / fps
+                return min(60, max(1, idleClip.fps))
             }
             return nil
         }()
-        guard let desiredInterval else {
-            idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+        guard let desiredFPS else {
+            stopIdleClock()
             return
         }
-        guard idleFrameTimer == nil || abs(idleFrameInterval - desiredInterval) > 0.005 else { return }
-        idleFrameTimer?.invalidate()
+        if #available(macOS 14.0, *) {
+            if idleDisplayLinkStorage != nil && abs(idleDisplayLinkFPS - desiredFPS) < 0.5 { return }
+            stopIdleClock()
+            let fps = Float(desiredFPS)
+            let link = displayLink(target: self, selector: #selector(handleIdleDisplayLink(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+            link.add(to: .main, forMode: .common)
+            idleDisplayLinkStorage = link
+            idleDisplayLinkFPS = desiredFPS
+            return
+        }
+        let desiredInterval = 1.0 / desiredFPS
+        guard idleFrameTimer == nil || abs(idleFrameInterval - desiredInterval) > 0.002 else { return }
+        stopIdleClock()
         idleFrameInterval = desiredInterval
         let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.clock == nil, self.window?.isVisible == true, !self.reducedMotion else { return }
+                guard let self, !self.isClockRunning, self.window?.occlusionState.contains(.visible) == true, !self.reducedMotion else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 self.pet.elapsed = now - self.epoch
                 if self.pet.clip == "idle" { self.pet.clipElapsed = self.pet.elapsed }
                 self.pet.refreshPetArtwork()
             }
         }
-        timer.tolerance = min(0.05, desiredInterval * 0.25)
+        timer.tolerance = min(0.005, desiredInterval * 0.15)
         RunLoop.main.add(timer, forMode: .common)
         idleFrameTimer = timer
     }
@@ -612,11 +724,18 @@ import CharPlatform
                 if abs(button.hover - oldHover) > 0.002 { button.updateHoverRim() }
                 if button.hover > 0.002 || button.appearanceHovered { anyHoverAnimating = true }
             }
-            if pet.appearanceHovered != pet.containsSurfacePoint(local) {
-                pet.appearanceHovered = pet.containsSurfacePoint(local)
-                runtime.appearanceEvent(pet.appearanceHovered ? "hoverEnter":"hoverLeave",state: "pet")
+            let petHovered = pet.containsSurfacePoint(local)
+            if pet.appearanceHovered != petHovered {
+                pet.appearanceHovered = petHovered
+                runtime.appearanceEvent(petHovered ? "hoverEnter":"hoverLeave",state: "pet")
             }
-            if pet.appearanceHovered { anyHoverAnimating = true }
+            let petTarget: CGFloat = petHovered ? 1 : 0
+            let oldPetHover = pet.hover
+            pet.hover += (petTarget - pet.hover) * hoverResponse
+            if abs(pet.hover - oldPetHover) > 0.002 {
+                pet.updatePetHover(reducedMotion: reduce)
+            }
+            if pet.hover > 0.002 || pet.appearanceHovered { anyHoverAnimating = true }
             let target = (nearest == nil && (runtime.appearancePose?.tracking == nil || !pointerNearPanel)) ? NSPoint.zero : NSPoint(x: (local.x - pet.frame.midX) / 80, y: (local.y - pet.frame.midY) / 80)
             let x = max(-1, min(1, target.x)), y = max(-1, min(1, target.y))
             pet.gaze.x += (x - pet.gaze.x) * gazeResponse
@@ -638,12 +757,16 @@ import CharPlatform
                 button.hover = 0
                 button.updateHoverRim()
             }
+            if pet.hover != 0 {
+                pet.hover = 0
+                pet.updatePetHover(reducedMotion: reduce)
+            }
             if let window, !window.ignoresMouseEvents {
                 window.ignoresMouseEvents = true
             }
-            clock?.invalidate(); clock = nil
-            lastAnimationTime = nil
+            stopActiveClock()
             reconcileLowRateIdleClock()
+            scheduleTransientTrim(occluded: window?.occlusionState.contains(.visible) != true)
         }
     }
     private func configureIdle() {
@@ -680,7 +803,8 @@ import CharPlatform
         case .desktop: break
         }
         let transform = CGAffineTransform(a: sx, b: 0, c: 0, d: sy,
-                                          tx: pivot.x * (1 - sx) + dx, ty: pivot.y * (1 - sy) + dy)
+                                          tx: pivot.x * (1 - sx) + dx,
+                                          ty: pivot.y * (1 - sy) + dy + CGFloat(max(0, feedback) * 3.5))
         guard let sceneLayer,
               sceneLayer.affineTransform() != transform || sceneLayer.opacity != Float(visualOpacity) else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -695,6 +819,7 @@ import CharPlatform
             placement: placement, generation: runtime.appearanceGeneration, styleRevision: runtime.appearanceStyleRevision, opacity: visualOpacity)
         guard desktopGeometry != next else { return }
         desktopGeometry = next
+        cachedExpandedWindowFrame = window.frame.insetBy(dx: -36, dy: -36)
         PerformanceWork.count("geometry_checks")
         let rect = NSRect(x: area.minX-window.frame.minX, y: area.minY-window.frame.minY, width: area.width, height: area.height).intersection(bounds)
         if rect != desktopClip { desktopClip = rect; desktopMask.path = CGPath(rect: rect, transform: nil) }
@@ -895,12 +1020,8 @@ import CharPlatform
                 }
             }
             CATransaction.commit()
-            // Keep a complete image for the existing click-to-shatter effect.
-            let composite = BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) {
-                let rect = NSRect(x: 0, y: 0, width: 44, height: 44)
-                artwork?.draw(in: rect); statusArtwork?.draw(in: rect)
-            }
-            renderedImage = composite.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            // Build the composite lazily when click-to-shatter actually fires.
+            renderedImage = nil
         }
         let detail = bubble?.head.map { ", \(runtime.localizedTitle($0.reason))\($0.isPast ? runtime.localized("，已恢复", ", past") : "")" } ?? ""
         let pendingCount = bubble?.pendingCount ?? 0
@@ -910,6 +1031,13 @@ import CharPlatform
     /// Reuse the owned image and presentation geometry, including an interrupted
     /// orbit and hover deformation. Texture coordinates avoid rendering new images.
     func dismissalFragments(reducedMotion: Bool) -> CALayer? {
+        if renderedImage == nil, artwork != nil || statusArtwork != nil {
+            let composite = BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) {
+                let rect = NSRect(x: 0, y: 0, width: 44, height: 44)
+                artwork?.draw(in: rect); statusArtwork?.draw(in: rect)
+            }
+            renderedImage = composite.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
         guard let image = renderedImage else { return nil }
         let presented = graphicLayer.presentation() ?? graphicLayer
         let texture = textureLayer.presentation() ?? textureLayer
@@ -1112,13 +1240,35 @@ import CharPlatform
             dragStart = NSEvent.mouseLocation; initialOrigin = window?.frame.origin; didDrag = false
         } else { beginBubblePress() }
     }
+    func updatePetHover(reducedMotion: Bool) {
+        guard case .pet = kind else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if reducedMotion || hover <= 0.002 {
+            hoverLayer.setAffineTransform(.identity)
+        } else {
+            let scale = 1 + hover * 0.024
+            let tx = graphicLayer.bounds.midX * (1 - scale)
+            let ty = graphicLayer.bounds.midY * (1 - scale) + hover * 1.8
+            hoverLayer.setAffineTransform(CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty))
+        }
+        CATransaction.commit()
+    }
     func beginBubblePress() {
         guard isEnabled, case .bubble = kind else { return }
         responding = true
+        if !reducedMotion {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            let pressScale: CGFloat = 0.92
+            let tx = hoverLayer.bounds.midX * (1 - pressScale)
+            let ty = hoverLayer.bounds.midY * (1 - pressScale)
+            hoverLayer.setAffineTransform(CGAffineTransform(a: pressScale, b: 0, c: 0, d: pressScale, tx: tx, ty: ty))
+            CATransaction.commit()
+        }
     }
     @discardableResult func finishBubblePress(atSurfacePoint point: NSPoint) -> Bool {
         let accepted = responding && isEnabled && containsSurfacePoint(point)
         responding = false
+        if !reducedMotion { updateHoverRim() }
         if accepted { performClickAction() }
         return accepted
     }
@@ -1275,7 +1425,7 @@ import CharPlatform
         CATransaction.commit()
         refreshPetArtwork()
     }
-    func presentBubble(frame: NSRect, miniature: Bool, visible: Bool, animated: Bool, orbitCenter: NSPoint) {
+    func presentBubble(frame: NSRect, miniature: Bool, visible: Bool, animated: Bool, orbitCenter: NSPoint, bloom: Bool = false) {
         let start = graphicLayer.presentation() ?? graphicLayer
         let position = start.position
         let scale = LayerGeometry.planarScale(of: start)
@@ -1343,6 +1493,21 @@ import CharPlatform
                 }
             }
         }
+        if bloom && visible && !reducedMotion {
+            hoverPulseLayer.removeAnimation(forKey: "bubble-bloom")
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = [0.58, 1.07, 0.985, 1.0]
+            scale.keyTimes = [0, 0.56, 0.82, 1.0]
+            scale.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeOut), count: 3)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0; fade.toValue = 1
+            fade.duration = 0.14
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            let group = CAAnimationGroup()
+            group.animations = [scale, fade]
+            group.duration = 0.24
+            hoverPulseLayer.add(group, forKey: "bubble-bloom")
+        }
         CATransaction.commit()
     }
     func refreshPetArtwork() {
@@ -1364,13 +1529,14 @@ import CharPlatform
         let tracking = custom && pose?.tracking != nil
         let trackedFrame = custom && animation?.trackingFrames != nil
         let badge = runtime.sourceBadgeAnchor
-        // Stable cyclic idle frames benefit from the existing compact cache.
-        // Motion uses the small independent layers to avoid new gaze composites.
-        let layered = !Self.legacyPetRenderer && custom && (gazeIsMoving || imageClip != "idle" || feedbackElapsed != nil)
+        // Any non-zero gaze stays on GPU PetLayers so hovering near the pet or bubbles
+        // never churns the 8 MiB PetArtworkCache with per-angle idle composites.
+        let hasNonZeroGaze = abs(gaze.x) > 0.001 || abs(gaze.y) > 0.001
+        let layered = !Self.legacyPetRenderer && custom && (gazeIsMoving || hasNonZeroGaze || imageClip != "idle" || feedbackElapsed != nil)
         let key = PetArtworkKey(renderer: custom ? (layered ? .layered : .authored) : .vector, configuration: configuration, frame: frame,
             trackingClip: trackedFrame ? imageClip : nil, trackingIndex: trackedFrame ? index : nil,
-            gazeX: tracking ? Int(gaze.x*20) : custom ? 0 : Int(gaze.x*30),
-            gazeY: tracking ? Int(gaze.y*20) : custom ? 0 : Int(gaze.y*30),
+            gazeX: tracking ? (layered ? Int((gaze.x * 250).rounded()) : Int((gaze.x * 20).rounded())) : custom ? 0 : Int((gaze.x * 60).rounded()),
+            gazeY: tracking ? (layered ? Int((gaze.y * 250).rounded()) : Int((gaze.y * 20).rounded())) : custom ? 0 : Int((gaze.y * 60).rounded()),
             blink: !custom && !reducedMotion && elapsed.truncatingRemainder(dividingBy: 5.2) > 5.04,
             responding: !custom && responding, badgeID: Self.legacyPetRenderer ? badge?.id : nil,
             badgeBundle: Self.legacyPetRenderer ? badge?.bundleIdentifier : nil,
@@ -1516,6 +1682,57 @@ import CharPlatform
         }
         NSGraphicsContext.restoreGraphicsState()
     }
+    var isFadingSourceBadge: Bool { badgeFadeStartedAt != nil }
+    var presentedSourceBadgeOpacity: CGFloat {
+        if let fading = sourceMarkers[0].animation(forKey: "badge-fade") as? CABasicAnimation {
+            let from = (fading.fromValue as? NSNumber)?.doubleValue ?? Double(sourceMarkers[0].opacity)
+            let presented = Double((sourceMarkers[0].presentation() ?? sourceMarkers[0]).opacity)
+            if presented > 0.001 && presented < from - 0.001 {
+                return CGFloat(presented)
+            }
+            if let elapsed = badgeFadeStartedAt.map({ ProcessInfo.processInfo.systemUptime - $0 }),
+               fading.duration > 0 {
+                return CGFloat(max(0, min(1, from * (1 - elapsed / fading.duration))))
+            }
+        }
+        return CGFloat(sourceMarkers[0].opacity)
+    }
+    private var badgeFadeStartedAt: TimeInterval?
+    private var badgeFadeGeneration = 0
+    func beginSourceBadgeFade(duration: TimeInterval, completion: @escaping @MainActor () -> Void) {
+        badgeFadeGeneration += 1
+        let generation = badgeFadeGeneration
+        badgeFadeStartedAt = ProcessInfo.processInfo.systemUptime
+        guard !Self.legacyPetRenderer else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+                guard let self, self.badgeFadeGeneration == generation else { return }
+                self.badgeFadeStartedAt = nil
+                completion()
+            }
+            return
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = sourceMarkers[0].opacity
+        fade.toValue = 0
+        fade.duration = max(0.01, duration)
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        sourceMarkers[0].opacity = 0
+        sourceMarkers[0].add(fade, forKey: "badge-fade")
+        CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.badgeFadeGeneration == generation else { return }
+            self.badgeFadeStartedAt = nil
+            completion()
+        }
+    }
+    func cancelSourceBadgeFade() {
+        badgeFadeGeneration += 1
+        badgeFadeStartedAt = nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        sourceMarkers[0].removeAnimation(forKey: "badge-fade")
+        CATransaction.commit()
+    }
     private func refreshPetMarkers(configuration: PetArtworkConfiguration) {
         let badge = runtime.sourceBadgeAnchor
         let pinnedFlag = runtime.isHoldPinned ? "/pinned" : ""
@@ -1523,7 +1740,8 @@ import CharPlatform
         let feedback = runtime.snapshot.navigationFeedback
         let navigationKey = MarkerKey(configuration: configuration, bundle: nil, value: feedback?.rawValue)
         let opacity = Float(runtime.sourceBadgeOpacity)
-        guard sourceKey != sourceMarkerKey || navigationKey != navigationMarkerKey || sourceMarkers[0].opacity != opacity else { return }
+        let fadingBadge = sourceMarkers[0].animation(forKey: "badge-fade") != nil
+        guard sourceKey != sourceMarkerKey || navigationKey != navigationMarkerKey || (!fadingBadge && sourceMarkers[0].opacity != opacity) else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         func render(_ target: CALayer, rect: CGRect, draw: () -> Void) {
@@ -1561,7 +1779,7 @@ import CharPlatform
         }
         // The old vector disc honors context alpha; NSImage/SF Symbol draws
         // use fraction=1. Preserve that distinction and the original overlap.
-        if sourceMarkers[0].opacity != opacity { sourceMarkers[0].opacity = opacity }
+        if !fadingBadge && sourceMarkers[0].opacity != opacity { sourceMarkers[0].opacity = opacity }
         if navigationKey != navigationMarkerKey {
             navigationMarkerKey = navigationKey
             if let feedback {

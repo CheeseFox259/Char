@@ -17,12 +17,19 @@ public struct ForegroundSnapshot: Equatable, Sendable {
 
 /// Fresh geometry for screen following, never an exact navigation/focus proof.
 public struct ForegroundDisplaySnapshot: Sendable {
+    public enum Source: Sendable {
+        case refresh
+        case activation
+        case windowFocus
+        case geometryChange
+    }
     public let processID: Int32
     public let bounds: CGRect?
     public let displayID: UInt32?
     public let observedAt: TimeInterval
-    public init(processID: Int32, bounds: CGRect?, displayID: UInt32?, observedAt: TimeInterval) {
-        self.processID = processID; self.bounds = bounds; self.displayID = displayID; self.observedAt = observedAt
+    public let source: Source
+    public init(processID: Int32, bounds: CGRect?, displayID: UInt32?, observedAt: TimeInterval, source: Source = .refresh) {
+        self.processID = processID; self.bounds = bounds; self.displayID = displayID; self.observedAt = observedAt; self.source = source
     }
 }
 
@@ -191,6 +198,23 @@ public extension ApplicationRuntime {
             return anchor.accuracy == .application && anchor.bundleIdentifier == bundleID &&
                 apps.isRunning(bundleID: bundleID, processID: pid)
         }
+    }
+
+    public func anchorStatus(_ anchor: ReturnAnchor) -> (valid: Bool?, active: Bool) {
+        let valid = isAnchorValid(anchor)
+        guard valid == true, let captured = anchors[anchor.id], let current = apps.foregroundApplication() else {
+            return (valid, false)
+        }
+        let matched: Bool
+        switch captured {
+        case let .tabbit(pid, tabID):
+            matched = current.processID == pid && tabbit.isActive(tabID: tabID)
+        case let .vscode(pid, token):
+            matched = current.processID == pid && vscode.isActive(token: token)
+        case let .application(pid, _):
+            matched = current.processID == pid
+        }
+        return (true, matched)
     }
 
     public func focusContext(for anchor: ReturnAnchor?) -> FocusContext {

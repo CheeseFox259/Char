@@ -84,6 +84,7 @@ actor ObservationWorker {
     let interfaceImages: DecodedImageCache
     private var memoryPressure: DispatchSourceMemoryPressure?
     var pluginRegistryRevision: Date?
+    var pluginRegistryStamp = ""
     var observationGeneration = ObservationGeneration()
     var capabilityHost: CapabilityHost?
     var nativeRuntimeURL: URL?
@@ -167,14 +168,27 @@ actor ObservationWorker {
     private var focusMonitor: ForegroundFocusMonitor?
     private var crossDisplayClickMonitor: Any?
     private var displaySettleTimer: Timer?
+    private var crossDisplayFollowUpTimer: Timer?
+    private var pendingClickDisplay: (id: String, until: TimeInterval)?
+    private var recentActivationUntil: TimeInterval = 0
     private var lastDisplaySnapshot: ForegroundDisplaySnapshot?
+    private var cachedHoldValidation: (anchorID: String, valid: Bool?, checkedAt: TimeInterval)?
     private var statusBar: StatusBarController?
     var appearanceMenuBarIcon: NSImage? { statusBar?.iconImage }
     let performanceMonitor = PerformanceMonitor()
     func refreshAppearanceStatusBar() { statusBar?.refresh() }
     private var retainedAnchor: ReturnAnchor?
     private(set) var sourceBadgeAnchor: ReturnAnchor?
-    private(set) var sourceBadgeOpacity: CGFloat = 0
+    private var _sourceBadgeOpacity: CGFloat = 0
+    var sourceBadgeOpacity: CGFloat {
+        get {
+            if let panel, panel.surface.isFadingSourceBadge() {
+                return panel.surface.presentedSourceBadgeOpacity()
+            }
+            return _sourceBadgeOpacity
+        }
+        set { _sourceBadgeOpacity = newValue }
+    }
     func setPerformanceBadge(_ opacity: CGFloat?) {
         guard demo else { return }
         if let opacity { if sourceBadgeAnchor == nil { sourceBadgeAnchor = fixtureAnchor() }; sourceBadgeOpacity = opacity }
@@ -259,7 +273,14 @@ actor ObservationWorker {
         if let pluginStore { pluginEntries = pluginStore.entries }
         else { setupSection = "plugins"; setupMessage = localized("插件目录无法加载；请检查本地配置。", "Could not load plugin directory.") }
         platform?.configure(plugins: pluginEntries.filter(\.enabled).map(\.plugin))
-        refreshSkins()
+        // Sync lightweight skin/preset metadata now; full refreshSkins() runs once panel is ready in start().
+        skins = skinStore?.skins ?? []
+        selectedSkinID = skinStore?.selectedSkin.id ?? "char.default"
+        selectedThemeID = skinStore?.selectedTheme ?? ""
+        slotSelection = skinStore?.slotSelection ?? AppearanceSlotSelection()
+        appearanceOverrides = skinStore?.overrides ?? AppearanceOverrides()
+        presets = presetStore?.presets ?? []
+        activePresetID = presetStore?.activePresetID
         migrateLegacyAttentionAudioIfNeeded()
         if let data = try? Data(contentsOf: companionPreferencesURL),
            let saved = try? JSONDecoder().decode(CompanionPreferences.self, from: data) {
@@ -345,6 +366,7 @@ actor ObservationWorker {
         journalTimer?.invalidate(); journalTimer = nil
         deadlineTimer?.invalidate(); deadlineTimer = nil
         displaySettleTimer?.invalidate(); displaySettleTimer = nil
+        crossDisplayFollowUpTimer?.invalidate(); crossDisplayFollowUpTimer = nil
         focusMonitor?.stop(); focusMonitor = nil
         if let crossDisplayClickMonitor {
             NSEvent.removeMonitor(crossDisplayClickMonitor)
@@ -521,11 +543,26 @@ actor ObservationWorker {
         if let platform {
             var sourceActive = false
             if let anchor = router.snapshot.hold?.anchor {
-                let state = await originState(anchor)
-                if state.valid == false { router.invalidateAnchor(id: anchor.id) }
-                sourceActive = state.active
+                let foregroundApp = WorkspaceRuntime().foregroundApplication()
+                let isAnchorFrontmost = foregroundApp?.bundleIdentifier == anchor.bundleIdentifier
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                let isCacheFresh = !isAnchorFrontmost &&
+                    cachedHoldValidation?.anchorID == anchor.id &&
+                    nowUptime - (cachedHoldValidation?.checkedAt ?? 0) < 2.5
+                let anchorValid: Bool?
+                if isCacheFresh, let cached = cachedHoldValidation {
+                    anchorValid = cached.valid
+                } else {
+                    let state = await originState(anchor)
+                    anchorValid = state.valid
+                    sourceActive = state.active
+                    cachedHoldValidation = (anchor.id, state.valid, nowUptime)
+                }
+                if anchorValid == false { router.invalidateAnchor(id: anchor.id); cachedHoldValidation = nil }
+            } else {
+                cachedHoldValidation = nil
             }
-            var focus = platform.focusContext(for: router.snapshot.hold?.anchor)
+            var focus = platform.focusContext(for: nil)
             if sourceActive { focus.sourceAnchorID = router.snapshot.hold?.anchor.id }
             // No other await may age this keyboard-focus proof before the router consumes it.
             focus.exactSession = await exactCapabilityFocus()
@@ -672,6 +709,10 @@ actor ObservationWorker {
             }
             capabilityHost?.handoffFeedback(for: selected.key)
             let outcome = await visitCapability(selected.key.workEnd, nativeID: selected.key.nativeID, target: selected.target)
+            if outcome != .unavailable {
+                recentActivationUntil = ProcessInfo.processInfo.systemUptime + 0.5
+                focusMonitor?.refreshNow(source: .activation)
+            }
             let isLatestNavigation = navigationGeneration == visitGeneration
             if outcome != .unavailable { panel.surface.dismissFeedback(for: selected.key.workEnd) }
             if isLatestNavigation {
@@ -780,6 +821,10 @@ actor ObservationWorker {
         appearanceEvent("return")
         Task {
             let outcome = await returnToOrigin(anchor)
+            if outcome != .unavailable {
+                recentActivationUntil = ProcessInfo.processInfo.systemUptime + 0.5
+                focusMonitor?.refreshNow(source: .activation)
+            }
             router.completeReturn(outcome: outcome)
             busy = false; publish(); scheduleFeedbackClear()
         }
@@ -908,6 +953,7 @@ actor ObservationWorker {
         if let anchor = next.hold?.anchor {
             badgeFadeGeneration += 1
             badgeFadeTimer?.invalidate(); badgeFadeTimer = nil
+            panel?.surface.cancelBadgeFadeOut()
             sourceBadgeAnchor = anchor; sourceBadgeOpacity = 1
         } else if let old = retainedAnchor {
             fadeSourceBadge(old)
@@ -950,21 +996,15 @@ actor ObservationWorker {
     }
 
     private func fadeSourceBadge(_ anchor: ReturnAnchor) {
-        badgeFadeTimer?.invalidate()
+        badgeFadeTimer?.invalidate(); badgeFadeTimer = nil
         sourceBadgeAnchor = anchor; sourceBadgeOpacity = 1
-        let began = Date()
         badgeFadeGeneration += 1
         let generation = badgeFadeGeneration
-        badgeFadeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            Task { @MainActor in
-                guard let self, generation == self.badgeFadeGeneration else { timer.invalidate(); return }
-                let fraction = Date().timeIntervalSince(began) / 0.18
-                self.sourceBadgeOpacity = CGFloat(max(0, 1 - fraction))
-                if fraction >= 1 {
-                    timer.invalidate(); self.badgeFadeTimer = nil; self.sourceBadgeAnchor = nil
-                }
-                self.panel.surface.pet.needsDisplay = true
-            }
+        panel?.surface.beginBadgeFadeOut(duration: 0.18) { [weak self] in
+            guard let self, generation == self.badgeFadeGeneration else { return }
+            self.sourceBadgeOpacity = 0
+            self.sourceBadgeAnchor = nil
+            self.panel?.surface.pet.needsDisplay = true
         }
     }
 
@@ -1029,25 +1069,45 @@ actor ObservationWorker {
                     guard let self, NSScreen.screens.count > 1, let panel = self.panel else { return }
                     let point = NSEvent.mouseLocation
                     guard !panel.frame.contains(point),
+                          self.interactionPanel?.frame.contains(point) != true,
                           let clickedScreen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
-                          self.displayKey(clickedScreen) != self.currentDisplay else { return }
-                    // Refresh snapshot immediately (and once after window-activation settles) when clicking another monitor,
-                    // even if the clicked app was already frontmost.
-                    self.focusMonitor?.refreshNow()
-                    if self.displaySettleTimer == nil {
-                        self.scheduleDisplaySettleConfirmation(delay: 0.12)
-                    }
+                          let clickedID = Optional(self.displayKey(clickedScreen)),
+                          clickedID != self.currentDisplay else { return }
+                    self.pendingClickDisplay = (clickedID, ProcessInfo.processInfo.systemUptime + 0.65)
+                    self.focusMonitor?.refreshNow(source: .activation)
+                    self.scheduleCrossDisplayFollowUps(targetDisplayID: clickedID)
                 }
             }
         }
     }
+    private func scheduleCrossDisplayFollowUps(targetDisplayID: String) {
+        crossDisplayFollowUpTimer?.invalidate()
+        let first = Timer(timeInterval: 0.035, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.currentDisplay != targetDisplayID else { return }
+                self.focusMonitor?.refreshNow(source: .activation)
+                let second = Timer(timeInterval: 0.06, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.currentDisplay != targetDisplayID else { return }
+                        self.focusMonitor?.refreshNow(source: .activation)
+                    }
+                }
+                RunLoop.main.add(second, forMode: .common)
+                self.crossDisplayFollowUpTimer = second
+            }
+        }
+        RunLoop.main.add(first, forMode: .common)
+        crossDisplayFollowUpTimer = first
+    }
     @objc private func workspaceActivated() {
+        cachedHoldValidation = nil
+        recentActivationUntil = ProcessInfo.processInfo.systemUptime + 0.4
         scheduleObservationTick()
-        focusMonitor?.refreshNow()
+        focusMonitor?.refreshNow(source: .activation)
     }
     @objc private func spaceChanged() {
         panel.surface.spaceFeedback()
-        scheduleDisplaySettleConfirmation(delay: 0.58)
+        scheduleDisplaySettleConfirmation(delay: 0.56)
     }
     private func handleForegroundDisplaySnapshot(_ snapshot: ForegroundDisplaySnapshot?) {
         lastDisplaySnapshot = snapshot
@@ -1056,25 +1116,56 @@ actor ObservationWorker {
     private func scheduleDisplaySettleConfirmation(delay: TimeInterval) {
         displaySettleTimer?.invalidate()
         guard !demo, NSScreen.screens.count > 1 else { displaySettleTimer = nil; return }
-        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+        let clampedDelay = max(0.015, delay)
+        let timer = Timer(timeInterval: clampedDelay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.displaySettleTimer = nil
-                self?.focusMonitor?.refreshNow()
-                self?.evaluateFocusedDisplayCandidate()
+                guard let self else { return }
+                self.displaySettleTimer = nil
+                self.focusMonitor?.refreshNow(source: self.lastDisplaySnapshot?.source ?? .refresh)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         displaySettleTimer = timer
     }
+    private func resolvedDisplaySwitchIntent(proposed: String?) -> DisplaySwitchIntent {
+        guard let proposed else { return .passive }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let pending = pendingClickDisplay, now <= pending.until, pending.id == proposed {
+            return .directActivation
+        }
+        if now <= recentActivationUntil || lastDisplaySnapshot?.source == .activation {
+            return .directActivation
+        }
+        if lastDisplaySnapshot?.source == .windowFocus && NSEvent.pressedMouseButtons == 0 {
+            return .windowFocus
+        }
+        return .passive
+    }
     private func evaluateFocusedDisplayCandidate() {
         guard appearanceBehavior?.followFocus != false, NSScreen.screens.count > 1, let currentDisplay else { return }
         let proposed = lastDisplaySnapshot?.displayID.map { String($0) }
-        if let selected = panel.surface.selectFocusedDisplay(proposed, current: currentDisplay),
+        let intent = resolvedDisplaySwitchIntent(proposed: proposed)
+        if let selected = panel.surface.selectFocusedDisplay(proposed, current: currentDisplay, intent: intent),
            let screen = NSScreen.screens.first(where: { displayKey($0) == selected }) {
+            pendingClickDisplay = nil
+            crossDisplayFollowUpTimer?.invalidate(); crossDisplayFollowUpTimer = nil
             displaySettleTimer?.invalidate(); displaySettleTimer = nil
             place(on: screen, animated: true)
         } else if let proposed, proposed != currentDisplay, displaySettleTimer == nil {
-            scheduleDisplaySettleConfirmation(delay: 0.48)
+            let remaining = panel.surface.remainingDisplaySettleDelay(proposed: proposed, current: currentDisplay, intent: intent) ?? 0.12
+            scheduleDisplaySettleConfirmation(delay: remaining + 0.015)
+        }
+    }
+    func alignCompanionForQuickCommand() {
+        guard !demo, appearanceBehavior?.followFocus != false, NSScreen.screens.count > 1, let currentDisplay else { return }
+        let candidateID: String? = lastDisplaySnapshot?.displayID.map { String($0) }
+            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }).map(displayKey)
+        guard let candidateID, candidateID != currentDisplay,
+              let screen = NSScreen.screens.first(where: { displayKey($0) == candidateID }) else { return }
+        // Respect Space transition holds by only snapping when immediately permitted or settled.
+        if let remaining = panel.surface.remainingDisplaySettleDelay(proposed: candidateID, current: currentDisplay, intent: .directActivation),
+           remaining <= 0.01 {
+            place(on: screen, animated: false)
         }
     }
 
@@ -1110,7 +1201,7 @@ actor ObservationWorker {
         do { try JSONEncoder().encode(companionPreferences).write(to: companionPreferencesURL, options: .atomic) }
         catch { setupSection = "appearance"; setupMessage = localized("无法保存桌宠位置：\(error.localizedDescription)", "Could not save pet position: \(error.localizedDescription)") }
     }
-    func position(on screen: NSScreen, center: NSPoint, placement: PetPlacement, animated: Bool, remember: Bool = false, dragCommit: Bool = false) {
+    func position(on screen: NSScreen, center: NSPoint, placement: PetPlacement, animated: Bool, remember: Bool = false, dragCommit: Bool = false, crossDisplay: Bool = false) {
         currentDisplay = displayKey(screen)
         let area = screen.visibleFrame
         let size = CompanionGeometry.canvasSize
@@ -1129,7 +1220,7 @@ actor ObservationWorker {
         if remember { companionPreferences.remember(center: point, in: area) }
         let frame = NSRect(x: point.x-pet.midX, y: point.y-pet.midY, width: size.width, height: size.height)
 
-        panel.surface.transition(to: frame, placement: placement, animated: animated, dragCommit: dragCommit)
+        panel.surface.transition(to: frame, placement: placement, animated: animated, dragCommit: dragCommit, crossDisplay: crossDisplay)
     }
     private func displayKey(_ screen: NSScreen) -> String {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.stringValue ?? "main"
@@ -1137,9 +1228,10 @@ actor ObservationWorker {
     private func place(on screen: NSScreen?, animated: Bool) {
         guard let screen else { return }
         let id = displayKey(screen)
+        let isCrossDisplay = currentDisplay != nil && id != currentDisplay
         guard id != currentDisplay else { return }
         let point = companionPreferences.center(in: screen.visibleFrame)
-        position(on: screen, center: point, placement: companionPreferences.placement, animated: animated)
+        position(on: screen, center: point, placement: companionPreferences.placement, animated: animated, crossDisplay: isCrossDisplay && animated)
     }
     private func runSmoke() async {
         func fail(_ message: String) -> Never {

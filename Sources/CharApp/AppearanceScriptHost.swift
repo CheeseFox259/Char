@@ -56,9 +56,21 @@ final class AppearanceScriptHost: @unchecked Sendable {
         defer { deadline.cancel() }
         try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message)+Data([10]))
         var reply = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let fd = output.fileHandleForReading.fileDescriptor
         while reply.count <= 32_768 {
-            guard let next = try output.fileHandleForReading.read(upToCount: 1), !next.isEmpty else { throw PetSkinError.invalid("appearance script timed out or exited") }
-            if next[0] == 10 { break }; reply.append(next)
+            let count = chunk.withUnsafeMutableBytes { buf in
+                Darwin.read(fd, buf.baseAddress, buf.count)
+            }
+            guard count > 0 else {
+                if count == -1 && errno == EINTR { continue }
+                throw PetSkinError.invalid("appearance script timed out or exited")
+            }
+            if let newline = chunk.prefix(count).firstIndex(of: 10) {
+                reply.append(contentsOf: chunk[..<newline])
+                break
+            }
+            reply.append(contentsOf: chunk.prefix(count))
         }
         guard reply.count <= 32_768, let result = try JSONSerialization.jsonObject(with: reply) as? [String:Any], result["id"] as? Int == sequence else { throw PetSkinError.invalid("invalid script reply") }
         if let error = result["error"] as? String { throw PetSkinError.invalid(error) }

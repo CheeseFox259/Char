@@ -124,7 +124,7 @@ extension CompanionRuntime {
     }
     func originState(_ anchor: ReturnAnchor) async -> (valid: Bool?, active: Bool) {
         guard let origin = capabilityOrigins[anchor.id] else {
-            return (platform?.isAnchorValid(anchor), platform?.focusContext(for: anchor).sourceAnchorID == anchor.id)
+            return platform?.anchorStatus(anchor) ?? (nil, false)
         }
         guard let host = capabilityHost, host.instanceID(origin.pluginID) == origin.instanceID,
               demo || WorkspaceRuntime().isRunning(bundleID: anchor.bundleIdentifier, processID: origin.processID) else { return (false, false) }

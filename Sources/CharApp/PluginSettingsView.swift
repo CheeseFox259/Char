@@ -591,6 +591,7 @@ struct SelectedPetPreview: NSViewRepresentable {
     private let pet: GraphicButton
     private let started = ProcessInfo.processInfo.systemUptime
     private var timer: Timer?
+    private var timerInterval: TimeInterval = 0
     private var reduceMotion = false
     var isAnimating: Bool { timer != nil }
     var animationElapsed: TimeInterval { pet.elapsed }
@@ -620,18 +621,24 @@ struct SelectedPetPreview: NSViewRepresentable {
         updateAnimation()
     }
     func stopAnimation() {
-        timer?.invalidate(); timer = nil
+        timer?.invalidate(); timer = nil; timerInterval = 0
     }
     private func updateAnimation() {
         guard window != nil, !reduceMotion else { stopAnimation(); return }
-        guard timer == nil else { return }
-        let clock = Timer(timeInterval: 1 / 12, repeats: true) { [weak self] _ in
+        let authoredFPS = pet.runtime.appearancePose?.clips["idle"]?.fps ?? 24
+        let fps = min(30, max(15, authoredFPS))
+        let desiredInterval = 1.0 / fps
+        if timer != nil && abs(timerInterval - desiredInterval) < 0.002 { return }
+        timer?.invalidate()
+        timerInterval = desiredInterval
+        let clock = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.window?.occlusionState.contains(.visible) == true,
                       !self.isHiddenOrHasHiddenAncestor, !self.visibleRect.isEmpty else { return }
                 self.renderFrame()
             }
         }
+        clock.tolerance = min(0.008, desiredInterval * 0.15)
         timer = clock
         RunLoop.main.add(clock, forMode: .common)
     }

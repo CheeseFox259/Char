@@ -182,6 +182,7 @@ extension CompanionRuntime {
             return
         }
         closeInteraction()
+        alignCompanionForQuickCommand()
         let preCaptured = beginPrePanelOriginCapture()
         let rows = quickCommandRows()
         let anchorEnd = rows.first?.bubble.workEnd ?? WorkEnd.claudeCode

@@ -72,6 +72,7 @@ import QuartzCore
         // stays at its final width, so options do not reflow during the animation.
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.disposed else { return }
+            self.contentView?.layoutSubtreeIfNeeded()
             guard self.fitContent() else { return }
             let destination = self.frame
             guard !reducedMotion else { self.makeKeyAndOrderFront(nil); return }
@@ -80,28 +81,37 @@ import QuartzCore
             self.blurBackground?.alphaValue = 0
             self.setFrame(bubble, display: false)
             self.makeKeyAndOrderFront(nil)
-            // Commit the transparent starting frame before the effect view is
-            // faded in. Animating in its first display transaction can skip it.
+            // Commit the transparent starting frame before animating so the blur view
+            // fades smoothly from 0 instead of snapping in on its first transaction.
             self.contentView?.layoutSubtreeIfNeeded()
             self.displayIfNeeded()
             CATransaction.flush()
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.disposed else { return }
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.18
-                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    self.animator().setFrame(destination, display: true)
-                    self.blurBackground?.animator().alphaValue = 1
-                } completionHandler: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, !self.disposed else { return }
-                        self.expanding = false
-                        guard self.fitContent() else { return }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.68, 0.28, 1.0)
+                self.animator().setFrame(destination, display: true)
+                self.blurBackground?.animator().alphaValue = 1
+            } completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self, !self.disposed else { return }
+                    self.expanding = false
+                    guard self.fitContent() else { return }
+                    if (self.formContent?.alphaValue ?? 0) < 0.99 {
                         NSAnimationContext.runAnimationGroup { context in
-                            context.duration = 0.06
+                            context.duration = 0.04
                             self.formContent?.animator().alphaValue = 1
                         }
                     }
+                }
+            }
+            // Overlap content fade-in with the tail of the window expansion so
+            // interactive controls become visible ~130-150ms instead of ~335ms.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
+                guard let self, !self.disposed else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.095
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    self.formContent?.animator().alphaValue = 1
                 }
             }
         }

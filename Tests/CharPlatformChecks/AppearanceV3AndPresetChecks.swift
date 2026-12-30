@@ -322,5 +322,22 @@ import zlib
         assertionFailure("empty v3 package should be rejected")
     } catch {}
 
+    // Verify fast-path validation stamp persists and detects corrupt PNG IHDR checksums
+    let stampedStoreDir = root.appendingPathComponent("stamped-store", isDirectory: true)
+    let stampedStore = try PetSkinStore(directory: stampedStoreDir)
+    _ = try stampedStore.importPackage(at: bubblePkg)
+    assert(fm.fileExists(atPath: stampedStoreDir.appendingPathComponent(".validated-stamps.json").path),
+           "import must record fast-validation stamp")
+    let reloadedStamped = try PetSkinStore(directory: stampedStoreDir)
+    assert(reloadedStamped.skins.contains { $0.id == "studio.neon-bubbles" },
+           "reloading store with valid stamp must succeed")
+    let corruptShell = stampedStoreDir.appendingPathComponent("studio.neon-bubbles.charpet/shell.png")
+    var corruptBytes = try Data(contentsOf: corruptShell)
+    corruptBytes[30] ^= 0xFF
+    try corruptBytes.write(to: corruptShell)
+    let reloadedCorrupt = try PetSkinStore(directory: stampedStoreDir)
+    assert(!reloadedCorrupt.skins.contains { $0.id == "studio.neon-bubbles" },
+           "corrupted PNG IHDR CRC32 must be rejected on reload")
+
     print("Appearance v3: standalone modules, .zip import, hot-replace, 6-slot composer, overrides and self-contained presets passed")
 }

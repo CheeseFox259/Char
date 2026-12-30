@@ -25,6 +25,12 @@ private func tabbitAutomationStatus(askUser: Bool) -> TabbitAutomationStatus {
 
 /// Uses only tab IDs from Tabbit's bundled scripting dictionary. The app asks for Automation consent.
 @MainActor public final class TabbitAppleScript: TabbitControlling {
+    private lazy var captureActiveTabScript: NSAppleScript? = {
+        let script = NSAppleScript(source: "tell application id \"\(MacOSPlatform.tabbitBundleID)\"\nreturn id of active tab of front window as text\nend tell")
+        script?.compileAndReturnError(nil)
+        return script
+    }()
+
     public init() {}
 
     /// Passive status checks never display an Automation prompt.
@@ -39,14 +45,18 @@ private func tabbitAutomationStatus(askUser: Bool) -> TabbitAutomationStatus {
         }
     }
 
-    private func evaluate(_ body: String) -> String? {
-        guard permissionStatus() == .authorized else { return nil }
-        let source = "tell application id \"\(MacOSPlatform.tabbitBundleID)\"\n\(body)\nend tell"
-        guard let script = NSAppleScript(source: source) else { return nil }
+    private func evaluate(_ script: NSAppleScript?) -> String? {
+        guard permissionStatus() == .authorized, let script else { return nil }
         var error: NSDictionary?
         let value = script.executeAndReturnError(&error)
         guard error == nil else { return nil }
         return value.stringValue
+    }
+
+    private func evaluate(_ body: String) -> String? {
+        guard permissionStatus() == .authorized else { return nil }
+        let source = "tell application id \"\(MacOSPlatform.tabbitBundleID)\"\n\(body)\nend tell"
+        return evaluate(NSAppleScript(source: source))
     }
 
     private func literal(_ value: String) -> String {
@@ -56,7 +66,7 @@ private func tabbitAutomationStatus(askUser: Bool) -> TabbitAutomationStatus {
     }
 
     public func captureActiveTabID() -> String? {
-        evaluate("return id of active tab of front window as text")
+        evaluate(captureActiveTabScript)
     }
 
     public func contains(tabID: String) -> Bool? {

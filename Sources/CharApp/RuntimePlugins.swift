@@ -175,10 +175,17 @@ extension CompanionRuntime {
         do {
             guard let pluginStore else { return }
             let registry = pluginStore.directory.appendingPathComponent("registry.json")
-            let revision = try registry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            guard revision != pluginRegistryRevision else { return }
+            var fileInfo = stat()
+            let hasFile = registry.path.withCString { stat($0, &fileInfo) } == 0
+            let stamp = hasFile
+                ? "\(fileInfo.st_ino):\(fileInfo.st_mtimespec.tv_sec):\(fileInfo.st_mtimespec.tv_nsec):\(fileInfo.st_size)"
+                : ""
+            guard stamp != pluginRegistryStamp else { return }
             try pluginStore.reload()
-            pluginRegistryRevision = revision
+            pluginRegistryStamp = stamp
+            pluginRegistryRevision = hasFile
+                ? Date(timeIntervalSince1970: Double(fileInfo.st_mtimespec.tv_sec) + Double(fileInfo.st_mtimespec.tv_nsec) / 1e9)
+                : nil
             let next = pluginStore.entries
             // Imported artwork can change while identity and capabilities stay the same.
             interfaceImages.removeOwners(prefix:"plugin/")

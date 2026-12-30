@@ -16,18 +16,56 @@ struct PetArtworkFrame {
               let data = full.dataProvider?.data, let source = CFDataGetBytePtr(data) else {
             image = full; pixels = CGRect(x: 0, y: 0, width: width, height: height); return
         }
-        var minX = width, minY = height, maxX = -1, maxY = -1
+        let bytesPerRow = full.bytesPerRow
+        var minY = height, maxY = -1
+        // 1. Find top non-transparent row.
         for y in 0..<height {
-            for x in 0..<width where source[y * full.bytesPerRow + x * 4 + 3] != 0 {
-                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            let row = source.advanced(by: y * bytesPerRow)
+            var found = false
+            var x = 0
+            while x < width {
+                if row[x * 4 + 3] != 0 { found = true; break }
+                x += 1
             }
+            if found { minY = y; break }
         }
-        if maxX < 0 { minX = 0; minY = 0; maxX = 0; maxY = 0 }
+        var minX = 0, maxX = 0
+        if minY < height {
+            // 2. Find bottom non-transparent row.
+            for y in stride(from: height - 1, through: minY, by: -1) {
+                let row = source.advanced(by: y * bytesPerRow)
+                var found = false
+                var x = 0
+                while x < width {
+                    if row[x * 4 + 3] != 0 { found = true; break }
+                    x += 1
+                }
+                if found { maxY = y; break }
+            }
+            // 3. Scan inward from left and right edges, skipping opaque interior pixels.
+            minX = width
+            maxX = -1
+            for y in minY...maxY {
+                let row = source.advanced(by: y * bytesPerRow)
+                var x = 0
+                while x < minX {
+                    if row[x * 4 + 3] != 0 { minX = x; break }
+                    x += 1
+                }
+                x = width - 1
+                while x > maxX {
+                    if row[x * 4 + 3] != 0 { maxX = x; break }
+                    x -= 1
+                }
+            }
+        } else {
+            minY = 0; maxY = 0
+        }
         let w = maxX-minX+1, h = maxY-minY+1
         var cropped = Data(count: w * h * 4)
         cropped.withUnsafeMutableBytes { destination in
             for y in 0..<h {
-                memcpy(destination.baseAddress!.advanced(by: y*w*4), source.advanced(by: (y+minY)*full.bytesPerRow+minX*4), w*4)
+                memcpy(destination.baseAddress!.advanced(by: y*w*4), source.advanced(by: (y+minY)*bytesPerRow+minX*4), w*4)
             }
         }
         image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w*4,

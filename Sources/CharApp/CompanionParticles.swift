@@ -11,6 +11,8 @@ import CharPlatform
         let layer: CAEmitterLayer
         var spec: ResolvedParticleEmitter
         var isEmitting: Bool
+        var position: CGPoint
+        var span: CGSize
     }
 
     private var burstLayers: [CAEmitterLayer] = []
@@ -111,12 +113,26 @@ import CharPlatform
         defer { CATransaction.commit() }
 
         if var existing = ambientEntries[key] {
+            if existing.isEmitting,
+               existing.layer.superlayer === host,
+               existing.spec == spec,
+               existing.position == position,
+               existing.span == span,
+               existing.layer.birthRate == 1 {
+                return
+            }
             if existing.layer.superlayer !== host {
                 existing.layer.removeFromSuperlayer()
                 host.addSublayer(existing.layer)
             }
-            existing.layer.emitterPosition = position
-            existing.layer.emitterSize = span
+            if existing.position != position {
+                existing.position = position
+                existing.layer.emitterPosition = position
+            }
+            if existing.span != span {
+                existing.span = span
+                existing.layer.emitterSize = span
+            }
             if existing.spec != spec {
                 existing.spec = spec
                 existing.layer.emitterCells = [makeCell(from: spec, birthRate: Float(spec.birthRate), runtime: runtime)]
@@ -141,7 +157,7 @@ import CharPlatform
         emitter.emitterCells = [makeCell(from: spec, birthRate: Float(spec.birthRate), runtime: runtime)]
         emitter.birthRate = 1
         host.addSublayer(emitter)
-        ambientEntries[key] = AmbientEntry(layer: emitter, spec: spec, isEmitting: true)
+        ambientEntries[key] = AmbientEntry(layer: emitter, spec: spec, isEmitting: true, position: position, span: span)
     }
 
     private func makeCell(from spec: ResolvedParticleEmitter, birthRate: Float, runtime: CompanionRuntime) -> CAEmitterCell {

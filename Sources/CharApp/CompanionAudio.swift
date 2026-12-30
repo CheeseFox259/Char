@@ -32,6 +32,10 @@ import CharCore
         if start(sound, volume: volume) { times[id] = now; return true }
         return false
     }
+    func trimIdleCache() {
+        guard !isPlayingAttention, active == nil, queue.isEmpty else { return }
+        cache.removeAll()
+    }
     func stop() {
         queue.removeAll(); endActive()
         isPlayingAttention = false; currentGroup = nil; cache.removeAll(); times.removeAll()

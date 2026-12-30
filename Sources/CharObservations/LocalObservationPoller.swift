@@ -19,7 +19,7 @@ public final class LocalObservationPoller {
     }
     private struct Cursor {
         var reader: JournalReadCursor
-        init(offset: UInt64, identity: NSNumber?, codexSession: CodexSession?) {
+        init(offset: UInt64, identity: UInt64?, codexSession: CodexSession?) {
             reader = JournalReadCursor(offset: offset,identity: identity); self.codexSession = codexSession
         }
         var codexSession: CodexSession?
@@ -55,7 +55,7 @@ public final class LocalObservationPoller {
     private func baseline(source wanted: Source) {
         for file in files() where file.source == wanted {
             let url = file.url, source = file.source
-            let metadata = fileMetadata(file.path)
+            let metadata = fileMetadata(file.cPath)
             cursors[file.path] = Cursor(offset: metadata?.size ?? 0,
                 identity: metadata?.identity,
                 codexSession: source == .codex ? ObservationClassifier.codexMetadata(in: url) : nil)
@@ -74,7 +74,7 @@ public final class LocalObservationPoller {
         lastEvents.removeAll()
         for file in files() {
             let url = file.url, source = file.source
-            let metadata = fileMetadata(file.path)
+            let metadata = fileMetadata(file.cPath)
             let size = metadata?.size ?? 0
             let identity = metadata?.identity
             let session = source == .codex ? ObservationClassifier.codexMetadata(in: url) : nil
@@ -91,37 +91,44 @@ public final class LocalObservationPoller {
         var kimiRecords: [KimiHookRecord] = []
         for file in files() {
             let url = file.url, source = file.source
-            guard let metadata = fileMetadata(file.path) else { continue }
+            guard let metadata = fileMetadata(file.cPath) else { continue }
             let size = metadata.size
             let identity = metadata.identity
+            if let existing = cursors[file.path],
+               existing.reader.offset == size,
+               existing.reader.identity == identity {
+                continue
+            }
             var cursor = cursors[file.path] ?? Cursor(offset: 0, identity: identity, codexSession: nil)
             if size < cursor.reader.offset || (cursor.reader.identity != nil && identity != cursor.reader.identity) {
                 cursor = Cursor(offset: 0, identity: identity, codexSession: nil)
             }
-            do {
-                let records = try cursor.reader.read(url,size: size,identity: identity)
-                hasPendingData = hasPendingData || cursor.reader.offset < size
-                for lineData in records {
-                    switch source {
-                    case .claude:
-                        if let event = ObservationClassifier.claude(lineData, sourcePath: file.path) { events.append(event) }
-                    case .codex:
-                        let result = ObservationClassifier.codex(lineData, sourcePath: file.path,
-                                                                 session: cursor.codexSession,
-                                                                 pendingQuestionCallIDs: cursor.pendingQuestionCallIDs)
-                        cursor.codexSession = result.session
-                        cursor.pendingQuestionCallIDs = result.pendingQuestionCallIDs
-                        if let event = result.event { events.append(event) }
-                    case .hook:
-                        if let record = try? decoder.decode(HookRecord.self, from: lineData) {
-                            switch record {
-                            case .observation(let event): events.append(event)
-                            case .kimi(let record): kimiRecords.append(record)
+            autoreleasepool {
+                do {
+                    let records = try cursor.reader.read(url,size: size,identity: identity)
+                    hasPendingData = hasPendingData || cursor.reader.offset < size
+                    for lineData in records {
+                        switch source {
+                        case .claude:
+                            if let event = ObservationClassifier.claude(lineData, sourcePath: file.path) { events.append(event) }
+                        case .codex:
+                            let result = ObservationClassifier.codex(lineData, sourcePath: file.path,
+                                                                     session: cursor.codexSession,
+                                                                     pendingQuestionCallIDs: cursor.pendingQuestionCallIDs)
+                            cursor.codexSession = result.session
+                            cursor.pendingQuestionCallIDs = result.pendingQuestionCallIDs
+                            if let event = result.event { events.append(event) }
+                        case .hook:
+                            if let record = try? decoder.decode(HookRecord.self, from: lineData) {
+                                switch record {
+                                case .observation(let event): events.append(event)
+                                case .kimi(let record): kimiRecords.append(record)
+                                }
                             }
                         }
                     }
-                }
-            } catch { /* Retry unread bytes on the next poll. */ }
+                } catch { /* Retry unread bytes on the next poll. */ }
+            }
             cursors[file.path] = cursor
         }
         if !enabledWorkEnds.isDisjoint(with: [.kimiCLI, .kimiDesktop]) {
@@ -145,11 +152,14 @@ public final class LocalObservationPoller {
 
     // Only byte length and inode are needed for append/truncate/replace cursors.
     // FileManager's broad attribute dictionary also reads extended attributes.
-    private func fileMetadata(_ path: String) -> (size: UInt64, identity: NSNumber)? {
+    private func fileMetadata(_ cPath: ContiguousArray<CChar>) -> (size: UInt64, identity: UInt64)? {
         var value = stat()
-        let result = path.withCString { stat($0, &value) }
+        let result = cPath.withUnsafeBufferPointer { buffer -> Int32 in
+            guard let base = buffer.baseAddress else { return -1 }
+            return stat(base, &value)
+        }
         guard result == 0, value.st_size >= 0 else { return nil }
-        return (UInt64(value.st_size), NSNumber(value: value.st_ino))
+        return (UInt64(value.st_size), UInt64(value.st_ino))
     }
 
     private enum Source { case claude, codex, hook }
@@ -157,8 +167,14 @@ public final class LocalObservationPoller {
     private struct JournalFile {
         let url: URL
         let path: String
+        let cPath: ContiguousArray<CChar>
         let source: Source
-        init(_ url: URL, _ source: Source) { self.url = url; self.path = url.path; self.source = source }
+        init(_ url: URL, _ source: Source) {
+            self.url = url
+            self.path = url.path
+            self.cPath = url.path.utf8CString
+            self.source = source
+        }
     }
     private struct FileListKey: Equatable {
         let claude: UInt64

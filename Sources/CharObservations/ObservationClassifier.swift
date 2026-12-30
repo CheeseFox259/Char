@@ -40,6 +40,14 @@ public enum ObservationClassifier {
         return formatter
     }()
 
+    private static let unicodeEscapeNeedle = Data("\\u00".utf8)
+    private static let claudeUserNeedle = Data("\"user\"".utf8)
+    private static let claudeEndTurnNeedle = Data("\"end_turn\"".utf8)
+    private static let codexSessionMetaNeedle = Data("\"session_meta\"".utf8)
+    private static let codexEventMsgNeedle = Data("\"event_msg\"".utf8)
+    private static let codexRequestUserInputNeedle = Data("request_user_input".utf8)
+    private static let codexFunctionCallOutputNeedle = Data("\"function_call_output\"".utf8)
+
     private static func object(_ data: Data) -> [String: Any]? {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
@@ -50,6 +58,11 @@ public enum ObservationClassifier {
     }
 
     public static func claude(_ data: Data, sourcePath: String) -> ObservationEvent? {
+        if data.count > 1024, data.range(of: unicodeEscapeNeedle) == nil,
+           data.range(of: claudeUserNeedle) == nil,
+           data.range(of: claudeEndTurnNeedle) == nil {
+            return nil
+        }
         guard let record = object(data),
               record["isSidechain"] as? Bool != true,
               !sourcePath.contains("/subagents/"),
@@ -107,6 +120,13 @@ public enum ObservationClassifier {
 
     public static func codex(_ data: Data, sourcePath: String, session: CodexSession?,
                              pendingQuestionCallIDs: Set<String> = []) -> (session: CodexSession?, event: ObservationEvent?, pendingQuestionCallIDs: Set<String>) {
+        if data.count > 1024, data.range(of: unicodeEscapeNeedle) == nil,
+           data.range(of: codexSessionMetaNeedle) == nil,
+           data.range(of: codexEventMsgNeedle) == nil,
+           data.range(of: codexRequestUserInputNeedle) == nil,
+           (pendingQuestionCallIDs.isEmpty || data.range(of: codexFunctionCallOutputNeedle) == nil) {
+            return (session, nil, pendingQuestionCallIDs)
+        }
         guard let record = object(data) else { return (session, nil, pendingQuestionCallIDs) }
         if record["type"] as? String == "session_meta" { return (metadata(data) ?? session, nil, pendingQuestionCallIDs) }
         guard let session, session.isLocalRoot,

@@ -68,10 +68,12 @@ public final class KimiObservationPoller {
             // The hook reader can run just before SessionStart is appended. Leave unbound bytes
             // on disk until their owning client is known; startup cursors still skip old content.
             guard let binding = bindings[id], binding.phase != "SessionEnd" else { continue }
-            let lines = read(file)
-            for line in lines {
-                guard let event = classify(line, binding: binding, sourcePath: file.path) else { continue }
-                result.append(event)
+            autoreleasepool {
+                let lines = read(file)
+                for line in lines {
+                    guard let event = classify(line, binding: binding, sourcePath: file.path) else { continue }
+                    result.append(event)
+                }
             }
         }
         let approvals = hookRecords.filter { $0.approvalID != nil }
@@ -186,6 +188,11 @@ public final class KimiObservationPoller {
     private func read(_ file: URL) -> [Data] {
         guard let metadata = fileMetadata(file) else { return [] }
         let size = metadata.size, inode = metadata.inode
+        if let existing = cursors[file.path],
+           existing.offset == size,
+           existing.identity == inode {
+            return []
+        }
         var cursor = cursors[file.path] ?? Cursor()
         do {
             let records = try cursor.read(file,size: size,identity: inode)
@@ -195,13 +202,13 @@ public final class KimiObservationPoller {
         } catch { return [] }
     }
 
-    private func fileMetadata(_ file: URL) -> (size: UInt64, inode: NSNumber)? {
+    private func fileMetadata(_ file: URL) -> (size: UInt64, inode: UInt64)? {
         var value = stat()
         let result = file.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return stat(path, &value)
         }
         guard result == 0, value.st_size >= 0 else { return nil }
-        return (UInt64(value.st_size), NSNumber(value: value.st_ino))
+        return (UInt64(value.st_size), UInt64(value.st_ino))
     }
 }

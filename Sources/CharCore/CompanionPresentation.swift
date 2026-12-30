@@ -1,6 +1,12 @@
 import Foundation
 import CoreGraphics
 
+public enum DisplaySwitchIntent: Sendable {
+    case passive
+    case windowFocus
+    case directActivation
+}
+
 /// Native scene motion owns placement, feedback and settled display selection.
 /// WindowServer owns Space visibility; occlusion never changes the scene pose.
 public struct CompanionPresentation: Sendable {
@@ -51,7 +57,22 @@ public struct CompanionPresentation: Sendable {
     public mutating func move(to frame: CGRect, placement: PetPlacement, animated: Bool, playback: CompanionPlayback, at now: Double) {
         feedbackMotion = nil
         if animated {
-            movement = Movement(destination: frame, placement: placement, started: now, playback: playback, initial: pose)
+            // Reversing back to the origin before departure completes should arrive smoothly
+            // instead of finishing a full disappearance and reappearing on the same screen.
+            if let existing = movement,
+               !existing.playback.isArriving(at: max(0, now - existing.started)),
+               frame == existing.initial.frame,
+               placement == existing.initial.placement {
+                movement = Movement(
+                    destination: frame,
+                    placement: placement,
+                    started: now,
+                    playback: CompanionPlayback(departure: 0, arrival: min(playback.arrival, 0.16)),
+                    initial: pose
+                )
+            } else {
+                movement = Movement(destination: frame, placement: placement, started: now, playback: playback, initial: pose)
+            }
         } else {
             movement = nil; pose = Pose(frame: frame, placement: placement)
         }
@@ -67,16 +88,46 @@ public struct CompanionPresentation: Sendable {
     }
     /// A transient foreground window during a Space transition is not a user
     /// display choice. Require a stable target after the compositor settles.
-    public mutating func focusedDisplay(_ proposed: String?, current: String, at now: Double) -> String? {
+    public mutating func focusedDisplay(_ proposed: String?, current: String, at now: Double, intent: DisplaySwitchIntent = .passive) -> String? {
         guard visible, now >= displayHoldUntil, let proposed, proposed != current else {
             displayCandidate = nil; return nil
+        }
+        let dwell: Double
+        switch intent {
+        case .directActivation:
+            displayCandidate = nil
+            return proposed
+        case .windowFocus:
+            dwell = 0.10
+        case .passive:
+            dwell = 0.45
         }
         guard let candidate = displayCandidate, candidate.id == proposed else {
             displayCandidate = (proposed, now); return nil
         }
-        guard now - candidate.since >= 0.45 else { return nil }
+        guard now - candidate.since >= dwell else { return nil }
         displayCandidate = nil
         return proposed
+    }
+    public func remainingDisplaySettleDelay(proposed: String?, current: String, at now: Double, intent: DisplaySwitchIntent = .passive) -> Double? {
+        guard visible, let proposed, proposed != current else { return nil }
+        if now < displayHoldUntil {
+            let padding: Double
+            switch intent {
+            case .directActivation: padding = 0.01
+            case .windowFocus: padding = 0.11
+            case .passive: padding = 0.46
+            }
+            return (displayHoldUntil - now) + padding
+        }
+        let dwell: Double
+        switch intent {
+        case .directActivation: return 0
+        case .windowFocus: dwell = 0.10
+        case .passive: dwell = 0.45
+        }
+        guard let candidate = displayCandidate, candidate.id == proposed else { return dwell }
+        return max(0, dwell - (now - candidate.since))
     }
     public mutating func sample(at now: Double, reduced: Bool) -> Pose {
         pose.clip = "idle"; pose.clipElapsed = reduced ? 0 : now

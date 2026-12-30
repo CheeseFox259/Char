@@ -5,15 +5,15 @@ struct JournalReadCursor {
     static let batchBytes = 512 * 1024
     static let maximumLineBytes = 16 * 1024 * 1024
     var offset: UInt64
-    var identity: NSNumber?
+    var identity: UInt64?
     private var partial = Data()
     private var discarding = false
     private(set) var oversizedLines = 0
 
-    init(offset: UInt64 = 0, identity: NSNumber? = nil) {
+    init(offset: UInt64 = 0, identity: UInt64? = nil) {
         self.offset = offset; self.identity = identity
     }
-    mutating func read(_ url: URL, size: UInt64, identity nextIdentity: NSNumber?) throws -> [Data] {
+    mutating func read(_ url: URL, size: UInt64, identity nextIdentity: UInt64?) throws -> [Data] {
         if size < offset || (identity != nil && identity != nextIdentity) {
             offset = 0; partial.removeAll(); discarding = false
         }

@@ -1,5 +1,7 @@
 import AppKit
 import ImageIO
+import Darwin
+import zlib
 
 public enum PetSkinClip: String, Codable, CaseIterable, Sendable {
     case idle, press, returnHome = "return", depart, arrive, edgePeek, edgeHide
@@ -203,6 +205,10 @@ public final class PetSkinStore {
         return (frames.bytes + icons.bytes, frames.shared + icons.shared)
     }
     public func releaseImageCache() { images.removeAll() }
+    public func trimTransientCaches() {
+        images.trimTransientResources()
+        interfaceImages.trimTransientResources()
+    }
     public func packageDirectoryURL(for id: String) -> URL? { packages[id] }
     public func isBuiltIn(id: String) -> Bool { id == Self.defaultID || builtInCatalog[id] != nil }
     public func hasUserOverride(id: String) -> Bool {
@@ -218,6 +224,27 @@ public final class PetSkinStore {
         var overrides: AppearanceOverrides?
     }
 
+    private struct ValidationStamp: Codable, Equatable {
+        let manifestSize: UInt64
+        let manifestMtimeSec: Int
+        let manifestMtimeNsec: Int
+        let entryCount: Int
+        let totalBytes: Int
+    }
+    private var validationStamps: [String: ValidationStamp] = [:]
+    private var validationStampsURL: URL { directory.appendingPathComponent(".validated-stamps.json") }
+
+    private func loadValidationStamps() {
+        guard let data = try? Data(contentsOf: validationStampsURL),
+              let decoded = try? JSONDecoder().decode([String: ValidationStamp].self, from: data) else { return }
+        validationStamps = decoded
+    }
+
+    private func saveValidationStamps() {
+        guard let data = try? JSONEncoder().encode(validationStamps) else { return }
+        try? data.write(to: validationStampsURL, options: .atomic)
+    }
+
     public init(
         directory: URL,
         bundledPackageURLs: [URL] = [],
@@ -229,12 +256,14 @@ public final class PetSkinStore {
         self.directory = directory.standardizedFileURL
         let fm = FileManager.default
         try fm.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        loadValidationStamps()
+        var stampsDirty = false
 
-        // 1. Register read-only built-in bundled appearances first.
+        // 1. Register read-only built-in bundled appearances first using fast header verification.
         for rawURL in bundledPackageURLs {
             let url = rawURL.standardizedFileURL
             guard url.pathExtension == "charpet",
-                  let (manifest, _) = try? Self.validateAndNormalizeDirectory(at: url),
+                  let (manifest, _, _) = try? Self.validateDirectoryFast(at: url),
                   manifest.id != Self.defaultID, builtInCatalog[manifest.id] == nil else { continue }
             builtInPackages[manifest.id] = url
             builtInCatalog[manifest.id] = manifest
@@ -242,15 +271,34 @@ public final class PetSkinStore {
             catalogByID[manifest.id] = manifest
         }
 
-        // 2. Scan user-installed packages; auto-prune redundant or legacy pre-built-in duplicates.
+        // 2. Scan user-installed packages; reuse fast header checks when their full-validation stamp matches.
         for url in try fm.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)
             where url.pathExtension == "charpet" {
-            // A damaged installed package must not prevent built-in pets from loading.
-            guard let (manifest, upgradedData) = try? Self.validateAndNormalizeDirectory(at: url),
-                  manifest.id != Self.defaultID else { continue }
+            let manifest: PetSkinManifest
+            let upgradedData: Data?
+            let fast = try? Self.validateDirectoryFast(at: url)
+            if let fast,
+               let recorded = validationStamps[fast.manifest.id],
+               recorded == fast.stamp {
+                manifest = fast.manifest
+                upgradedData = nil
+            } else if let full = try? Self.validateAndNormalizeDirectory(at: url) {
+                manifest = full.manifest
+                upgradedData = full.upgradedV3ManifestData
+                if let stamp = Self.computeValidationStamp(at: url) {
+                    validationStamps[manifest.id] = stamp
+                    stampsDirty = true
+                }
+            } else {
+                // A damaged installed package must not prevent built-in pets from loading.
+                continue
+            }
+            guard manifest.id != Self.defaultID else { continue }
             if let builtIn = builtInCatalog[manifest.id] {
                 if manifest.version == nil || manifest.version == builtIn.version {
                     try? fm.removeItem(at: url)
+                    validationStamps.removeValue(forKey: manifest.id)
+                    stampsDirty = true
                     continue
                 }
             } else if packages[manifest.id] != nil {
@@ -258,10 +306,15 @@ public final class PetSkinStore {
             }
             if let upgradedData {
                 try? upgradedData.write(to: url.appendingPathComponent("manifest.json"), options: .atomic)
+                if let stamp = Self.computeValidationStamp(at: url) {
+                    validationStamps[manifest.id] = stamp
+                    stampsDirty = true
+                }
             }
             packages[manifest.id] = url.standardizedFileURL
             catalogByID[manifest.id] = manifest
         }
+        if stampsDirty { saveValidationStamps() }
         rebuildSortedSkins()
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("selection.json")),
            let saved = try? JSONDecoder().decode(Selection.self, from: data) {
@@ -336,6 +389,10 @@ public final class PetSkinStore {
 
             packages[manifest.id] = target
             catalogByID[manifest.id] = manifest
+            if let stamp = Self.computeValidationStamp(at: target) {
+                validationStamps[manifest.id] = stamp
+                saveValidationStamps()
+            }
             rebuildSortedSkins()
             if selectedSkin.id == manifest.id {
                 selectedSkin = manifest
@@ -629,6 +686,8 @@ public final class PetSkinStore {
         guard let url = packages[id] else { throw PetSkinError.unknownSkin }
         if let builtInURL = builtInPackages[id], let builtInManifest = builtInCatalog[id] {
             try FileManager.default.removeItem(at: url)
+            validationStamps.removeValue(forKey: id)
+            saveValidationStamps()
             packages[id] = builtInURL
             catalogByID[id] = builtInManifest
             if selectedSkin.id == id {
@@ -648,6 +707,8 @@ public final class PetSkinStore {
             selectedSkin = catalogByID[nextSlots.petPackageID] ?? Self.defaultSkin
         }
         try FileManager.default.removeItem(at: url)
+        validationStamps.removeValue(forKey: id)
+        saveValidationStamps()
         packages.removeValue(forKey: id)
         catalogByID.removeValue(forKey: id)
         rebuildSortedSkins()
@@ -722,6 +783,47 @@ public final class PetSkinStore {
     }
 
     static func validateAndNormalizeDirectory(at root: URL) throws -> (manifest: PetSkinManifest, upgradedV3ManifestData: Data?) {
+        let result = try validateDirectory(at: root, deepDecode: true)
+        return (result.manifest, result.upgradedV3ManifestData)
+    }
+
+    private static func validateDirectoryFast(at root: URL) throws -> (manifest: PetSkinManifest, upgradedV3ManifestData: Data?, stamp: ValidationStamp) {
+        let result = try validateDirectory(at: root, deepDecode: false)
+        guard result.upgradedV3ManifestData == nil else {
+            throw PetSkinError.invalid("legacy v2 manifest requires full migration")
+        }
+        guard let stamp = result.stamp else {
+            throw PetSkinError.invalid("manifest metadata unavailable")
+        }
+        return (result.manifest, result.upgradedV3ManifestData, stamp)
+    }
+
+    private static func computeValidationStamp(at root: URL) -> ValidationStamp? {
+        let fm = FileManager.default
+        let resolvedRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        let manifestPath = resolvedRoot.appendingPathComponent("manifest.json").path
+        var mStat = stat()
+        guard manifestPath.withCString({ stat($0, &mStat) }) == 0, mStat.st_size >= 0 else { return nil }
+        guard let enumerator = fm.enumerator(at: resolvedRoot, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]) else {
+            return nil
+        }
+        var entryCount = 0
+        var totalBytes = 0
+        for case let url as URL in enumerator {
+            entryCount += 1
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]) else { continue }
+            totalBytes += values.fileSize ?? 0
+        }
+        return ValidationStamp(
+            manifestSize: UInt64(mStat.st_size),
+            manifestMtimeSec: mStat.st_mtimespec.tv_sec,
+            manifestMtimeNsec: mStat.st_mtimespec.tv_nsec,
+            entryCount: entryCount,
+            totalBytes: totalBytes
+        )
+    }
+
+    private static func validateDirectory(at root: URL, deepDecode: Bool) throws -> (manifest: PetSkinManifest, upgradedV3ManifestData: Data?, stamp: ValidationStamp?) {
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey, .fileSizeKey]
         let rootValues = try root.resourceValues(forKeys: keys)
@@ -747,10 +849,14 @@ public final class PetSkinStore {
                     totalBytes += values.fileSize ?? 0; continue
                 }
                 if isWhitelistedDocumentationFile(relative) {
-                    guard (values.fileSize ?? 0) <= 256 * 1024,
-                          let docData = try? Data(contentsOf: url),
-                          String(data: docData, encoding: .utf8) != nil else {
+                    guard (values.fileSize ?? 0) <= 256 * 1024 else {
                         throw PetSkinError.invalid("documentation file must be UTF-8 and at most 256 KiB: \(relative)")
+                    }
+                    if deepDecode {
+                        guard let docData = try? Data(contentsOf: url),
+                              String(data: docData, encoding: .utf8) != nil else {
+                            throw PetSkinError.invalid("documentation file must be UTF-8 and at most 256 KiB: \(relative)")
+                        }
                     }
                     totalBytes += values.fileSize ?? 0; continue
                 }
@@ -766,6 +872,16 @@ public final class PetSkinStore {
         }
 
         let manifestURL = root.appendingPathComponent("manifest.json")
+        var mStat = stat()
+        let stamp: ValidationStamp? = manifestURL.path.withCString { stat($0, &mStat) } == 0 && mStat.st_size >= 0
+            ? ValidationStamp(
+                manifestSize: UInt64(mStat.st_size),
+                manifestMtimeSec: mStat.st_mtimespec.tv_sec,
+                manifestMtimeNsec: mStat.st_mtimespec.tv_nsec,
+                entryCount: entries,
+                totalBytes: totalBytes
+            )
+            : nil
         let rawManifestData = try Data(contentsOf: manifestURL)
         guard rawManifestData.count <= 128 * 1024 else { throw PetSkinError.invalid("manifest exceeds 128 KiB") }
 
@@ -791,18 +907,40 @@ public final class PetSkinStore {
         }
         for path in otherAssets {
             guard safeAssetPath(path) else { throw PetSkinError.invalid("unsafe asset path") }
-            let data = try Data(contentsOf: root.appendingPathComponent(path))
+            let assetURL = root.appendingPathComponent(path)
             if path.lowercased().hasSuffix(".js") {
-                guard data.count <= 128 * 1024, String(data: data, encoding: .utf8) != nil else {
-                    throw PetSkinError.invalid("script must be UTF-8 and at most 128 KiB")
+                if deepDecode {
+                    let data = try Data(contentsOf: assetURL)
+                    guard data.count <= 128 * 1024, String(data: data, encoding: .utf8) != nil else {
+                        throw PetSkinError.invalid("script must be UTF-8 and at most 128 KiB")
+                    }
+                } else {
+                    var info = stat()
+                    guard assetURL.path.withCString({ stat($0, &info) }) == 0,
+                          info.st_size >= 0, info.st_size <= 128 * 1024 else {
+                        throw PetSkinError.invalid("script must be UTF-8 and at most 128 KiB")
+                    }
                 }
             } else {
-                guard data.count <= 8 * 1024 * 1024,
-                      let sound = NSSound(contentsOf: root.appendingPathComponent(path), byReference: true),
-                      sound.duration > 0, sound.duration <= 60 else {
-                    throw PetSkinError.invalid("sound must decode and be at most 60s/8 MiB")
+                if deepDecode {
+                    let data = try Data(contentsOf: assetURL)
+                    guard data.count <= 8 * 1024 * 1024,
+                          let sound = NSSound(contentsOf: assetURL, byReference: true),
+                          sound.duration > 0, sound.duration <= 60 else {
+                        throw PetSkinError.invalid("sound must decode and be at most 60s/8 MiB")
+                    }
+                } else {
+                    var info = stat()
+                    guard assetURL.path.withCString({ stat($0, &info) }) == 0,
+                          info.st_size > 0, info.st_size <= 8 * 1024 * 1024 else {
+                        throw PetSkinError.invalid("sound must decode and be at most 60s/8 MiB")
+                    }
                 }
             }
+        }
+
+        func readPNGSize(_ url: URL, maxDimension: Int = 1024) throws -> PetSkinSize {
+            deepDecode ? try pngSize(at: url, maxDimension: maxDimension) : try pngHeaderSize(at: url, maxDimension: maxDimension)
         }
 
         var referencedPNGs = inventory.frames
@@ -810,7 +948,7 @@ public final class PetSkinStore {
         if let petSize = manifest.modules.pet?.canvasSize {
             pixels += inventory.frames.count * petSize.width * petSize.height
             for frame in inventory.frames {
-                guard try pngSize(at: root.appendingPathComponent(frame)) == petSize else {
+                guard try readPNGSize(root.appendingPathComponent(frame)) == petSize else {
                     throw PetSkinError.invalid("frame must match canvas: \(frame)")
                 }
             }
@@ -819,7 +957,7 @@ public final class PetSkinStore {
                 guard safePNGPath(constraint.path) else {
                     throw PetSkinError.invalid("unsafe sprite sheet path: \(constraint.path)")
                 }
-                let sheetSize = try pngSize(at: root.appendingPathComponent(constraint.path), maxDimension: 4096)
+                let sheetSize = try readPNGSize(root.appendingPathComponent(constraint.path), maxDimension: 4096)
                 guard sheetSize.width == petSize.width * constraint.columns,
                       sheetSize.height == petSize.height * constraint.rows else {
                     throw PetSkinError.invalid(
@@ -835,7 +973,7 @@ public final class PetSkinStore {
 
         for path in inventory.iconImages {
             guard safePNGPath(path) else { throw PetSkinError.invalid("unsafe appIcon path") }
-            let iconSize = try pngSize(at: root.appendingPathComponent(path))
+            let iconSize = try readPNGSize(root.appendingPathComponent(path))
             guard iconSize.width == iconSize.height, [128, 256, 512, 1024].contains(iconSize.width) else {
                 throw PetSkinError.invalid("appIcon must be square 128, 256, 512 or 1024 pixels")
             }
@@ -845,7 +983,7 @@ public final class PetSkinStore {
 
         for path in inventory.particleImages {
             guard safePNGPath(path) else { throw PetSkinError.invalid("unsafe particle PNG path") }
-            let pSize = try pngSize(at: root.appendingPathComponent(path))
+            let pSize = try readPNGSize(root.appendingPathComponent(path))
             guard (32...256).contains(pSize.width), (32...256).contains(pSize.height) else {
                 throw PetSkinError.invalid("particle image must be 32...256 pixels")
             }
@@ -855,7 +993,7 @@ public final class PetSkinStore {
 
         for path in inventory.images {
             guard safePNGPath(path) else { throw PetSkinError.invalid("unsafe image path") }
-            let dimensions = try pngSize(at: root.appendingPathComponent(path))
+            let dimensions = try readPNGSize(root.appendingPathComponent(path))
             if !referencedPNGs.contains(path) { pixels += dimensions.width * dimensions.height }
             referencedPNGs.insert(path)
         }
@@ -867,7 +1005,47 @@ public final class PetSkinStore {
             throw PetSkinError.invalid("more than 16 megapixels across images")
         }
 
-        return (manifest, normalized.migratedFromV2 ? normalized.data : nil)
+        return (manifest, normalized.migratedFromV2 ? normalized.data : nil, stamp)
+    }
+
+    static func pngHeaderSize(at url: URL, maxDimension: Int = 1024) throws -> PetSkinSize {
+        let maxFileBytes = maxDimension > 1024 ? 12 * 1024 * 1024 : 4 * 1024 * 1024
+        var info = stat()
+        guard url.path.withCString({ stat($0, &info) }) == 0,
+              info.st_size >= 33, info.st_size <= maxFileBytes else {
+            throw PetSkinError.invalid("asset must be a valid single-frame PNG (at most \(maxDimension)px): \(url.lastPathComponent)")
+        }
+        let fd = url.path.withCString { Darwin.open($0, O_RDONLY) }
+        guard fd >= 0 else {
+            throw PetSkinError.invalid("asset must be a valid single-frame PNG (at most \(maxDimension)px): \(url.lastPathComponent)")
+        }
+        defer { Darwin.close(fd) }
+        var header = [UInt8](repeating: 0, count: 33)
+        let readCount = header.withUnsafeMutableBytes { buf in
+            Darwin.read(fd, buf.baseAddress, 33)
+        }
+        let signature: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
+        guard readCount == 33,
+              Array(header[0..<8]) == signature,
+              header[8] == 0, header[9] == 0, header[10] == 0, header[11] == 13,
+              header[12] == 73, header[13] == 72, header[14] == 68, header[15] == 82 else {
+            throw PetSkinError.invalid("asset must be a valid single-frame PNG (at most \(maxDimension)px): \(url.lastPathComponent)")
+        }
+        let expectedCRC = header[12..<29].withUnsafeBytes { ptr in
+            UInt32(truncatingIfNeeded: zlib.crc32(0, ptr.bindMemory(to: Bytef.self).baseAddress, uInt(ptr.count)))
+        }
+        let storedCRC = (UInt32(header[29]) << 24) | (UInt32(header[30]) << 16) | (UInt32(header[31]) << 8) | UInt32(header[32])
+        guard expectedCRC == storedCRC else {
+            throw PetSkinError.invalid("corrupt PNG IHDR checksum: \(url.lastPathComponent)")
+        }
+        let width = Int((UInt32(header[16]) << 24) | (UInt32(header[17]) << 16) | (UInt32(header[18]) << 8) | UInt32(header[19]))
+        let height = Int((UInt32(header[20]) << 24) | (UInt32(header[21]) << 16) | (UInt32(header[22]) << 8) | UInt32(header[23]))
+        let bitDepth = header[24]
+        guard (16...maxDimension).contains(width), (16...maxDimension).contains(height),
+              [1, 2, 4, 8, 16].contains(bitDepth) else {
+            throw PetSkinError.invalid("asset must be a valid single-frame PNG (at most \(maxDimension)px): \(url.lastPathComponent)")
+        }
+        return PetSkinSize(width: width, height: height)
     }
 
     static func safeAssetPath(_ path: String) -> Bool {

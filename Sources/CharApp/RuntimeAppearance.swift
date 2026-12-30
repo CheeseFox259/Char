@@ -473,29 +473,37 @@ extension CompanionRuntime {
         guard !demo, Bundle.main.bundleURL.pathExtension == "app" else { return }
         let iconResolved = resolvedAppearance.icon
         let isDefault = iconResolved.packageID == PetSkinStore.defaultID
-        let data: Data?
-        if isDefault {
-            data = nil
-        } else if let url = skinStore?.resolvedApplicationIconURL() {
-            data = try? Data(contentsOf: url)
-        } else {
-            data = autoreleasepool {
-                skinStore?.resolvedIcon(maxPixels: 1024)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-                    .flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
-            }
-        }
-        guard isDefault || data != nil else { return }
+        let explicitIconURL = isDefault ? nil : skinStore?.resolvedApplicationIconURL()
         let app = Bundle.main.bundleURL
         let archive = store.fileURL.deletingLastPathComponent().appendingPathComponent("ReleaseBackups/AppearanceIcons")
-        appearanceIconTask = Task {
+        appearanceIconTask = Task { [weak self] in
             do {
                 try await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !Task.isCancelled else { return }
+                // Skip loading/re-encoding 1024px icon bytes on startup when Info.plist already matches.
+                let data: Data?
+                if isDefault {
+                    let plistURL = app.appendingPathComponent("Contents/Info.plist")
+                    if let plist = try? PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as? [String: Any],
+                       plist["CharAppearanceIcon"] == nil {
+                        return
+                    }
+                    data = nil
+                } else if let url = explicitIconURL {
+                    data = try? Data(contentsOf: url)
+                } else {
+                    data = autoreleasepool {
+                        self.skinStore?.resolvedIcon(maxPixels: 1024)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                            .flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+                    }
+                }
+                guard isDefault || data != nil, !Task.isCancelled else { return }
                 try await AppearanceIconWorker.shared.synchronize(app: app, png: isDefault ? nil : data, archive: archive)
-                if !Task.isCancelled { installedIconStatus = localized("安装图标已同步", "Installed icon synchronized") }
+                if !Task.isCancelled { self.installedIconStatus = self.localized("安装图标已同步", "Installed icon synchronized") }
             } catch is CancellationError {
             } catch {
-                if !Task.isCancelled {
-                    installedIconStatus = localized("图标同步失败：\(error.localizedDescription)", "Icon sync failed: \(error.localizedDescription)")
+                if let self, !Task.isCancelled {
+                    self.installedIconStatus = self.localized("图标同步失败：\(error.localizedDescription)", "Icon sync failed: \(error.localizedDescription)")
                 }
             }
         }

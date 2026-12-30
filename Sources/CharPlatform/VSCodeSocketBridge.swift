@@ -59,14 +59,20 @@ import Foundation
         let sent = output.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, output.count) }
         guard sent == output.count else { return nil }
         var input = Data()
-        var byte: UInt8 = 0
+        var chunk = [UInt8](repeating: 0, count: 4096)
         while input.count < 4096 {
-            let count = Darwin.read(fd, &byte, 1)
-            guard count == 1 else { return nil }
-            if byte == 10 { break }
-            input.append(byte)
+            let remaining = 4096 - input.count
+            let count = chunk.withUnsafeMutableBytes { buf in
+                Darwin.read(fd, buf.baseAddress, min(remaining, buf.count))
+            }
+            guard count > 0 else { return nil }
+            if let newlineIndex = chunk.prefix(count).firstIndex(of: 10) {
+                input.append(contentsOf: chunk[..<newlineIndex])
+                return try? JSONDecoder().decode(Response.self, from: input)
+            }
+            input.append(contentsOf: chunk.prefix(count))
         }
-        return try? JSONDecoder().decode(Response.self, from: input)
+        return nil
     }
 
     private func decode(_ value: String) -> (URL, String)? {
