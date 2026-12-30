@@ -12,9 +12,9 @@
 
 在 Char 仓库中只需说：
 
-> 接入「软件」的「CLI/Desktop/两端」，我使用「终端及是否使用tmux」，希望「监控/点击跳转/准确回城等行为」。
+> 接入「软件」的「CLI/Desktop/两端」，我使用「终端及是否使用tmux」，希望「监控/魔法气泡就地反馈/点击跳转/准确回城等行为」。
 
-只提行为即可，Agent 按可查证接口决定能力与精度；不用用户指定 workEnd、bundle、Hook 路径或协议。对无法查证且影响方案的选择集中提问，期间继续其他开发。
+只提行为即可，Agent 按可查证接口决定能力与精度（Agent 插件默认将魔法气泡纳入标准必查与接入范围）；不用用户指定 workEnd、bundle、Hook 路径或协议。对无法查证且影响方案的选择集中提问，期间继续其他开发。
 
 独立项目启动时提供 SDK 路径一次：
 
@@ -43,7 +43,7 @@
 | --- | --- |
 | 目录、CLI/Desktop/准确起点分支、骨架与工具示范 | [能力SDK指南](plugin-development.md) |
 | 清单、更新、依赖与权限 | [集成格式](integration-plugin-format.md) |
-| 适配器方法、事件、运行上下文与超时 | [协议](capability-adapter-protocol.md) |
+| 适配器方法、事件、interaction-v1 魔法气泡协议、运行上下文与超时 | [协议](capability-adapter-protocol.md) · [魔法气泡接入指南](plugin-inline-feedback.md) |
 | 图像动作、图标与预算 | [外观指南](appearance-development.md)、[形象格式](pet-skin-format.md)、[完整外观API](appearance-api.md) |
 | 开发者检查：调度、所有权、并发、真实进程及性能 | [基本验收](plugin-basic-acceptance.md) |
 | 用户的导入、加载、逐端测试、热维护与恢复 | [用户验收交付规范](plugin-user-acceptance.md) |

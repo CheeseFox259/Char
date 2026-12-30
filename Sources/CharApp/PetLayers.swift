@@ -81,7 +81,8 @@ import CharCore
         // The authored affine is expressed around the origin, rather than CA's center.
         tracking.anchorPoint = .zero; tracking.position = .zero
         if tracking.affineTransform() != affine { tracking.setAffineTransform(affine) }
-        tracking.isHidden = !valid || pose?.tracking == nil || (frame?.opacity ?? 1) == 0
+        let rawOpacity = max(0, min(1, frame?.opacity ?? 1))
+        tracking.isHidden = !valid || pose?.tracking == nil || rawOpacity <= 0
         let state = frame?.state.flatMap { pose?.tracking?.states?[$0] }
         let authoredHead = frame?.state == nil ? pose?.tracking?.head : state?.head
         let authoredEyes = (frame?.state == nil ? pose?.tracking?.eyes : state?.eyes) ?? []
@@ -90,10 +91,7 @@ import CharCore
                    y: imageRect.minY + (1 - r.y - r.height) * imageRect.height,
                    width: r.width * imageRect.width, height: r.height * imageRect.height)
         }
-        // Compatibility with the raster adapter: NSImage.draw's default
-        // fraction=1 overrides CGContext alpha. Zero still hides tracking above.
-        // Changing this to a fade belongs to an explicit appearance change.
-        let opacity: Float = 1
+        let opacity = Float(rawOpacity)
         if let authoredHead {
             let horizontal = g.x > 0.25 ? "e" : g.x < -0.25 ? "w" : ""
             let vertical = g.y > 0.25 ? "n" : g.y < -0.25 ? "s" : ""

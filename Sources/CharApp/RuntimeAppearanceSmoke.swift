@@ -24,8 +24,11 @@ extension CompanionRuntime {
         let clips = Dictionary(uniqueKeysWithValues: PetSkinClip.allCases.map {
             ($0.rawValue, PetSkinAnimation(frames: ["pose.png", "next.png"], fps: 24))
         })
-        let manifest = PetSkinManifest(id: "fixture.edge-regression", name: "Edge regression",
-                                      canvasSize: sourceManifest.canvasSize, anchor: sourceManifest.anchor, clips: clips)
+        let manifest = PetSkinManifest(
+            id: "fixture.edge-regression",
+            name: "Edge regression",
+            modules: PetSkinModules(pet: PetModule(canvasSize: sourceManifest.canvasSize, anchor: sourceManifest.anchor, clips: clips))
+        )
         try JSONEncoder().encode(manifest).write(to: fixture.appendingPathComponent("manifest.json"))
         _ = try skinStore.importPackage(at: fixture)
         selectSkin(manifest.id)

@@ -191,18 +191,55 @@ def main():
         d.rounded_rectangle((7,12,89,82),radius=16,fill=(40,46,61,245),outline=(*color,255),width=4)
         d.line((26,32,39,45,26,57),fill=(250,252,255),width=6);d.line((48,59,69,59),fill=(250,252,255),width=5)
         badgepath=save(badge,'bubbles',key+'-terminal')
-        bubble[key]={'shell':shellpath,'cliBadge':badgepath,'statusColors':{'pending':'#8B96C2','running':'#659ACB','issue':'#D78385','interaction':'#B291D2','ended':'#7CA99A'},'fontName':'HelveticaNeue-Medium','fontSize':10,'hoverColor':'#8E99AD','hoverGlow':.09,'hoverAmplitude':.105,'hoverDuration':1.7,'shatterDivisions':3,'shatterDuration':.46,'shatterTravel':17,'orbitDuration':.3,'orbitCurve':'spring'}
+        bubble[key]={'shell':shellpath,'overflowShell':shellpath,'cliBadge':badgepath,'statusColors':{'pending':'#8B96C2','running':'#659ACB','issue':'#D78385','interaction':'#B291D2','ended':'#7CA99A'},'fontName':'HelveticaNeue-Medium','fontSize':10}
+    fx_base={
+        'hoverColor':'#8E99AD','hoverGlow':.09,'hoverAmplitude':.105,'hoverDuration':1.7,
+        'shatterDivisions':3,'shatterDuration':.46,'shatterTravel':17,
+        'orbitDuration':.3,'orbitCurve':'spring','hostIdleMotion':True,
+        'edgeBoundary':{'color':'#F7FAFF','width':1.35,'thickness':1.4,'opacity':.58,'glowOpacity':.12,'glowRadius':4},
+        'particles':{
+            'petClick':{'shape':'star','mode':'burst','count':10,'lifetime':.75,'speed':46,'color':'#FFE699'},
+            'returnHome':{'shape':'spark','mode':'burst','count':14,'lifetime':.85,'speed':58,'color':'#DDF0FF'},
+            'attentionNotified':{'shape':'spark','mode':'burst','count':8,'lifetime':.7,'speed':38,'color':'#BFD9FF'}
+        }
+    }
+    fx_night={
+        'edgeBoundary':{'color':'#C9D4FF','width':1.35,'thickness':1.4,'opacity':.58,'glowOpacity':.14,'glowRadius':4.5},
+        'particles':{
+            'petClick':{'shape':'star','mode':'burst','count':10,'lifetime':.75,'speed':46,'color':'#D6C8FF'},
+            'attentionNotified':{'shape':'spark','mode':'burst','count':8,'lifetime':.7,'speed':38,'color':'#B9A8FF'}
+        }
+    }
     (P/'audio').mkdir()
     for audio in sorted((ROOT/'audio').glob('*.mp3')):shutil.copyfile(audio,P/'audio'/audio.name)
     shutil.copyfile(ROOT/'generator/behavior.js',P/'behavior.js')
-    manifest={'schemaVersion':2,'id':'feibi.pet','name':'菲比 · Phoebe','canvasSize':{'width':SIZE,'height':SIZE},'anchor':{'x':.5,'y':.5},'appIcon':icons['day'],'clips':clips,'features':{
-        'variants':variants,'tracking':tracks['day'],'themes':{'day':{'name':'日光','appIcon':icons['day'],'bubbles':bubble['day']},'night':{'name':'月夜','appIcon':icons['night'],'tracking':tracks['night'],'bubbles':bubble['night']}},'defaultTheme':'day','bubbles':bubble['day'],
-        'loopingClips':['focus','drag'], 'bindings':{'dragStart':[{'type':'playClip','value':'drag'}],'dragEnd':[{'type':'playClip','value':'press'}],'return':[{'type':'playClip','value':'return'}]},
-        'sounds':{**{k:{'file':'audio/'+v+'.mp3','volume':.55,'cooldown':0} for k,v in [('needsAttention','phoebe_0'),('problem','phoeba_chubby_1'),('turnEnded','phoebe_chubby_4')]},'petInteraction':{'files':['audio/'+f.name for f in sorted((ROOT/'audio').glob('*.mp3')) if f.stem not in ['phoebe_0','phoeba_chubby_1','phoebe_chubby_4']],'volume':.55,'cooldown':0}},
-        'soundBindings':{'interaction':'needsAttention','issue':'problem','ended':'turnEnded','petClick':'petInteraction'},
-        'edgeBoundary':{'width':1.35,'thickness':1.4,'opacity':.58,'glowOpacity':.12,'glowRadius':4},
-        'behavior':{'click':'default','bubbleClick':'visit','returnPolicy':'user','followFocus':True,'bubbleDistance':16,'bubbleCapacity':6,'bubbleArcDegrees':130,'collision':'free','edgeInset':.09},
-        'hitRegions':[{'x':.16,'y':.07,'width':.68,'height':.62,'shape':'ellipse'},{'x':.22,'y':.68,'width':.57,'height':.27,'shape':'ellipse'}], 'script':'behavior.js'}}
+    manifest={
+        'schemaVersion':3,'id':'feibi.pet','name':'菲比 · Phoebe',
+        'modules':{
+            'pet':{
+                'canvasSize':{'width':SIZE,'height':SIZE},'anchor':{'x':.5,'y':.5},
+                'clips':clips,'loopingClips':['focus','drag'],'variants':variants,'tracking':tracks['day'],
+                'hitRegions':[{'x':.16,'y':.07,'width':.68,'height':.62,'shape':'ellipse'},{'x':.22,'y':.68,'width':.57,'height':.27,'shape':'ellipse'}]
+            },
+            'bubbles':bubble['day'],
+            'effects':fx_base,
+            'sounds':{
+                'sounds':{**{k:{'file':'audio/'+v+'.mp3','volume':.55,'cooldown':0} for k,v in [('needsAttention','phoebe_0'),('problem','phoeba_chubby_1'),('turnEnded','phoebe_chubby_4')]},'petInteraction':{'files':['audio/'+f.name for f in sorted((ROOT/'audio').glob('*.mp3')) if f.stem not in ['phoebe_0','phoeba_chubby_1','phoebe_chubby_4']],'volume':.55,'cooldown':0}},
+                'soundBindings':{'interaction':'needsAttention','issue':'problem','ended':'turnEnded','petClick':'petInteraction'}
+            },
+            'behavior':{
+                'behavior':{'click':'default','bubbleClick':'visit','returnPolicy':'user','followFocus':True,'bubbleDistance':16,'bubbleCapacity':6,'bubbleArcDegrees':130,'collision':'free','edgeInset':.09},
+                'bindings':{'dragStart':[{'type':'playClip','value':'drag'}],'dragEnd':[{'type':'playClip','value':'press'}],'return':[{'type':'playClip','value':'return'}]},
+                'script':'behavior.js'
+            },
+            'icon':{'appIcon':icons['day']}
+        },
+        'themes':{
+            'day':{'name':'日光','bubbles':bubble['day'],'icon':{'appIcon':icons['day']}},
+            'night':{'name':'月夜','pet':{'tracking':tracks['night']},'bubbles':bubble['night'],'effects':fx_night,'icon':{'appIcon':icons['night']}}
+        },
+        'defaultTheme':'day'
+    }
     (P/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,separators=(',',':'))+'\n')
     images=list(P.rglob('*.png'));pixels=sum(Image.open(f).width*Image.open(f).height for f in images)
     report={'unique_pngs':len(images),'rgba_mib':round(pixels*4/1048576,3),'manifest_bytes':(P/'manifest.json').stat().st_size,'fps':FPS,'canvas':SIZE,'themes':['day','night'],'frame_references':len(clips)*0+sum(len(c['frames']) for c in clips.values())+sum(sum(len(c['frames']) for c in v['clips'].values()) for v in variants.values())}

@@ -25,6 +25,9 @@ public struct ObservationGeneration: Sendable {
         enabled.contains(end) && batch.enabled.contains(end) && generations[end, default: 0] == batch.generations[end, default: 0]
     }
     public func acceptsPlugin(_ event: ObservationEvent, monitoringStartedAt: Date?) -> Bool {
+        if event.isLiveSnapshot && ObservationEvent.isLiveSyncable(event.state) {
+            return enabled.contains(event.key.workEnd)
+        }
         // A provider may emit its snapshot before configure finishes. Its live
         // instance owns those events; the later local-stream cutoff must not
         // discard them. Old local batches still use the generation check above.

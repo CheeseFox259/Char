@@ -16,14 +16,14 @@ struct SettingsChecks {
             try check(settings.soundEnabled)
             try check(settings.launchAtLogin)
             try check(settings.audioFilePath == nil)
-            try check(!settings.inlineFeedbackEnabled)
+            try check(settings.inlineFeedbackEnabled)
         }
     }
 
     func testPreferencesRoundTripAndReplace() throws {
         try withStore { store in
             let settings = CharSettings(filterSeconds: 2, graceSeconds: 120, soundEnabled: false,
-                                        audioFilePath: "/tmp/local tone.aiff", launchAtLogin: false, inlineFeedbackEnabled: true)
+                                        audioFilePath: "/tmp/local tone.aiff", launchAtLogin: false, inlineFeedbackEnabled: false)
             try store.save(settings)
             try checkEqual(try store.load(), settings)
             try store.save(CharSettings())

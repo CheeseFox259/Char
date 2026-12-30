@@ -1,11 +1,9 @@
-# Antigravity CLI 用户验收
+# Antigravity CLI 用户验收（0.2.1）
 
-当前机器已热导入 **0.1.0**、启用且显示「配置可用」，直接从第二步开始。已核对依赖：Char 1.3.4、Antigravity CLI 1.5.17、Python 3.13、Warp OSS。
+已核对依赖：Antigravity CLI `1.6.4` / `1.6.5`、Python 3.13、Warp OSS。
 
-1. 如需重新导入，在 Finder 中打开仓库里的 [`integrations/antigravity/packages`](packages/)，找到 `antigravity-cli.charintegration`。从桌宠菜单或状态栏打开 **设置 → 集成插件 → 导入插件…**，选整个包并确认信任。确保 `Antigravity CLI` 启用；扳手菜单点 **安装**，然后 **自检**，预期「配置可用」。
-2. 在 Warp OSS 新开一个 `agy` 会话，输入 `/hooks`，确认 `com.char.integration.antigravity-cli` 已加载。不必重启或重装 Char。
-3. 自行提交一个普通短任务（会使用你的模型服务），切到另一个 App。轮次结束后等约 12 秒（本机停顿过滤为 10 秒；其他机器用设置中的过滤时间加约 2 秒），应出现带官方图标和 CLI 角标的 Antigravity「轮次结束」气泡。无需故意触发失败或审批。
-4. 点击气泡，应激活 Warp OSS 并清除点击的提醒，不承诺具体标签。验证 Ctrl+B 时，先从桌宠菜单「结束回城」，再从另一应用点击气泡，按实体 **Ctrl+B** 返回；关闭起点记录时不应返回。
-5. 可选热维护：关开关后，新一轮不产生新提醒，其他插件不变；再打开只观察之后的活动。同 ID 重导入仍为一行并保留开关。要撤回，选垃圾桶 → **卸载集成并删除**，随后新开 `agy`；如误选「仅删除插件」，重导入后再完整卸载。保留备份和旧会话兼容脚本是预期行为。
-
-反馈：`/hooks 加载___；气泡/图标/状态___；点击去向/清除___；Ctrl+B___；停用/重导入/回退___；失败步骤/时间___`。可附自检悬停说明，不用发送对话正文或运行日志命令。
+1. 在 Finder 中打开仓库里的 [`integrations/antigravity/packages`](packages/)，找到 `antigravity-cli.charintegration`。从 **设置 → 集成插件 → 导入插件…** 选整个包导入（若已导入旧版则替换更新），在扳手菜单点 **安装**（或 **更新集成**），然后 **自检**，预期「配置可用」。
+2. 在 Warp OSS 新开一个 `agy` 会话，输入 `/hooks`，确认 `com.char.integration.antigravity-cli`（含 `PreInvocation`、`PreToolUse`、`Stop`）已加载。
+3. **运行与结束提醒验收**：提交一个短问题后切到浏览器或编辑器。模型开始执行时 Char 显示 Antigravity 运行计数，回答完成后出现 Antigravity「轮次结束」提醒气泡；点击气泡应直接聚焦到该 Warp OSS 标签页，按 **Ctrl+B** 可回城到原工作窗口。
+4. **提问提醒直达终端验收**：让 `agy` 调用 `ask_question` 向你提问并切到其他应用，Char 应弹出 Antigravity「需关注（提问）」气泡，同时终端原生提问界面已无阻塞显示；点击气泡直达原 Warp OSS 标签页即可作答。
+5. 要撤回：在设置中点 `Antigravity CLI` 的垃圾桶 → **卸载集成并删除**，仅移除本插件的 Hook 条目并保留备份。

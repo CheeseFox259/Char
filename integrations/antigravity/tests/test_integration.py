@@ -31,60 +31,99 @@ class IntegrationTest(unittest.TestCase):
         binaries = self.home / 'bin'
         binaries.mkdir()
         agy = binaries / 'agy'
-        agy.write_text('#!/bin/sh\nprintf "1.5.17\\n"\n')
+        agy.write_text('#!/bin/sh\nprintf "1.6.5\\n"\n')
         agy.chmod(0o700)
         manifest = json.loads((self.package / 'manifest.json').read_text())
-        self.env = {**os.environ, 'HOME': str(self.home), 'CHAR_SUPPORT_DIRECTORY': str(support),
-                    'CHAR_PLUGIN_CONFIG': '{}', 'CHAR_PLUGIN_VERSION': manifest['version'] or '0.1.0',
-                    'CHAR_WORK_END': PLUGIN_ID, 'PATH': f'{binaries}:/usr/bin:/bin'}
-        self.adapter = subprocess.Popen([sys.executable, manifest['adapter']['entrypoint']],
-                                        cwd=self.package, env=self.env, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, bufsize=0)
+        self.env = {
+            **os.environ,
+            'HOME': str(self.home),
+            'CHAR_SUPPORT_DIRECTORY': str(support),
+            'CHAR_PLUGIN_CONFIG': '{}',
+            'CHAR_PLUGIN_VERSION': manifest['version'] or '0.2.1',
+            'CHAR_WORK_END': PLUGIN_ID,
+            'PATH': f'{binaries}:/usr/bin:/bin',
+        }
+        self.pushed = []
+        self.adapter = subprocess.Popen(
+            [sys.executable, manifest['adapter']['entrypoint']],
+            cwd=self.package, env=self.env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, bufsize=0,
+        )
         self.addCleanup(self.finish)
 
     def finish(self):
         try:
-            self.adapter.stdin.close()
+            if not self.adapter.stdin.closed:
+                self.adapter.stdin.close()
             self.assertEqual(self.adapter.wait(timeout=3), 0)
         finally:
             if self.adapter.poll() is None:
                 self.adapter.kill()
                 self.adapter.wait()
-            self.adapter.stdout.close()
+            if not self.adapter.stdout.closed:
+                self.adapter.stdout.close()
 
-    def frame(self):
-        self.assertTrue(select.select([self.adapter.stdout], [], [], 2)[0], 'No protocol frame')
+    def _raw_frame(self, timeout=2.5):
+        self.assertTrue(select.select([self.adapter.stdout], [], [], timeout)[0], 'No protocol frame')
         frame = json.loads(self.adapter.stdout.readline())
         self.assertEqual(frame['version'], 1)
         return frame
 
-    def ask(self, method):
-        self.adapter.stdin.write((json.dumps({'version': 1, 'id': method, 'method': method, 'params': {}})+'\n').encode())
-        response = self.frame()
-        self.assertEqual(response['id'], method)
-        return response.get('result', response.get('error'))
+    def frame(self, timeout=2.5):
+        if self.pushed:
+            return self.pushed.pop(0)
+        return self._raw_frame(timeout)
 
-    def hook(self, name, **changes):
-        command = json.loads(self.config.read_text())[PLUGIN_ID][name][0]['command']
-        payload = {**FIXTURE, 'transcriptPath': FIXTURE['transcriptPath'].replace('${CLI_ROOT}', str(self.cli)),
-                   **changes}
+    def ask(self, method, params=None):
+        req_id = f'{method}-{time.time_ns()}'
+        self.adapter.stdin.write((json.dumps({
+            'version': 1, 'id': req_id, 'method': method, 'params': params or {},
+        }) + '\n').encode())
+        while True:
+            frame = self._raw_frame()
+            if frame.get('id') == req_id:
+                return frame.get('result', frame.get('error'))
+            self.pushed.append(frame)
+
+    def hook_command(self, name):
+        entry = json.loads(self.config.read_text())[PLUGIN_ID][name][0]
+        if name == 'PreToolUse':
+            return entry['hooks'][0]['command']
+        return entry['command']
+
+    def hook(self, name, transcript_name='transcript_full.jsonl', **changes):
+        command = self.hook_command(name)
+        default_transcript = str(
+            self.cli / 'brain' / FIXTURE['conversationId'] / '.system_generated/logs' / transcript_name
+        )
+        payload = {
+            **FIXTURE,
+            'transcriptPath': default_transcript,
+            **changes,
+        }
         result = subprocess.run(command, shell=True, input=json.dumps(payload).encode(), env=self.env,
-                                capture_output=True, timeout=2)
+                                capture_output=True, timeout=3)
         self.assertEqual((result.returncode, result.stderr), (0, b''))
-        self.assertEqual(json.loads(result.stdout), {'decision': 'allow'} if name == 'Stop' else {})
+        expected = {'decision': 'allow'} if name in ('Stop', 'PreToolUse') else {}
+        self.assertEqual(json.loads(result.stdout), expected)
 
     def event(self, state, reason=None):
         event = self.frame()['event']
         expected = {'workEnd': PLUGIN_ID, 'nativeID': FIXTURE['conversationId'], 'state': state}
         if reason:
             expected['reason'] = reason
-        self.assertEqual({key: value for key, value in event.items() if key != 'timestamp'}, expected)
+        self.assertEqual(
+            {key: value for key, value in event.items() if key not in ('timestamp', 'target')},
+            expected,
+        )
         self.assertRegex(event['timestamp'], r'^\d{4}-\d\d-\d\dT.*Z$')
+        return event
 
     def quiet(self):
+        self.assertEqual(self.pushed, [])
         self.assertFalse(select.select([self.adapter.stdout], [], [], .1)[0])
 
-    def test_monitor_from_real_hook_commands(self):
+    def test_monitor_from_real_164_transcript_full_and_question_pretooluse(self):
         self.assertEqual(self.ask('hello'), {'protocolVersion': 1})
         self.assertEqual(self.ask('inspect')['status'], 'notInstalled')
         self.assertEqual(self.ask('install')['status'], 'reloadRequired')
@@ -95,19 +134,37 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(self.ask('start'), {})
         self.assertEqual(self.ask('start'), {})
         self.quiet()
+
+        # Reject Antigravity Desktop/IDE and subagent transcript paths (both transcript.jsonl and transcript_full.jsonl)
+        self.hook('PreInvocation', transcriptPath=str(self.home / '.gemini/antigravity/brain' / FIXTURE['conversationId'] / '.system_generated/logs/transcript_full.jsonl'))
         self.hook('PreInvocation', transcriptPath=str(self.home / 'antigravity-ide/brain/transcript.jsonl'))
-        self.hook('PreInvocation', transcriptPath=str(self.cli / 'brain/parent/subagents/transcript.jsonl'))
+        self.hook('PreInvocation', transcriptPath=str(self.cli / 'brain/parent/subagents/transcript_full.jsonl'))
         self.quiet()
-        self.hook('PreInvocation')
+
+        # Accept real agy 1.6.4/1.6.5 transcript_full.jsonl as well as legacy 1.5.x transcript.jsonl
+        self.hook('PreInvocation', transcript_name='transcript_full.jsonl')
         self.event('running')
-        self.hook('Stop', fullyIdle=False, terminationReason='model_stop')
+        self.hook('PreInvocation', transcript_name='transcript.jsonl')
+        self.event('running')
+
+        # Both legacy 1.5.x and 1.6.4+ uppercase terminationReason values are supported.
+        self.hook('Stop', fullyIdle=False, terminationReason='NO_TOOL_CALL')
         self.quiet()
-        self.hook('Stop', fullyIdle=True, terminationReason='model_stop')
+        self.hook('Stop', fullyIdle=True, terminationReason='NO_TOOL_CALL')
         self.event('stopped', 'turnEnded')
         self.hook('PreInvocation')
         self.event('running')
-        self.hook('Stop', fullyIdle=True, terminationReason='error', error='not-for-char')
+        self.hook('Stop', fullyIdle=True, terminationReason='ERROR', error='not-for-char')
         self.event('stopped', 'failure')
+
+        # ask_question PreToolUse reports a question stop and immediately outputs {"decision":"allow"}
+        self.hook('PreToolUse', toolCall={'id': 'tc-q1', 'name': 'ask_question', 'args': {'questions': []}})
+        self.event('stopped', 'question')
+
+        # Non-question tools never emit fake approval or force {"decision":"ask"}
+        self.hook('PreToolUse', toolCall={'id': 'tc-cmd-1', 'name': 'run_command', 'args': {'CommandLine': 'echo hi'}})
+        self.quiet()
+
         self.assertEqual(self.ask('stop'), {})
         self.assertEqual(self.ask('stop'), {})
         self.hook('PreInvocation')
@@ -137,7 +194,7 @@ class IntegrationTest(unittest.TestCase):
         conversation_ids = [FIXTURE['conversationId'][:-2] + f'{index:02x}' for index in range(24)]
 
         def send(native_id):
-            transcript = self.cli / 'brain' / native_id / '.system_generated/logs/transcript.jsonl'
+            transcript = self.cli / 'brain' / native_id / '.system_generated/logs/transcript_full.jsonl'
             self.hook('PreInvocation', conversationId=native_id, transcriptPath=str(transcript))
 
         with ThreadPoolExecutor(8) as executor:

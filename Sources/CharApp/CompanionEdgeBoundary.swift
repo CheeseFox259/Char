@@ -35,15 +35,27 @@ import CharPlatform
             shape.addCurve(to:CGPoint(x:span,y:thickness/2),control1:CGPoint(x:span*0.25,y:thickness*1.17),control2:CGPoint(x:span*0.75,y:thickness*1.17))
             shape.addCurve(to:CGPoint(x:0,y:thickness/2),control1:CGPoint(x:span*0.75,y:-thickness*0.17),control2:CGPoint(x:span*0.25,y:-thickness*0.17))
             shape.closeSubpath()
+            let tint = Self.parseColor(style.color)
             layer.bounds = rect; light.frame = rect; taper.frame = rect; taper.path = shape
+            light.colors = [tint.withAlphaComponent(0).cgColor, tint.cgColor, tint.withAlphaComponent(0).cgColor]
             light.opacity = Float(style.opacity ?? 0.55)
-            glow.frame = rect; glow.path = shape; glow.fillColor = NSColor.white.withAlphaComponent(0.02).cgColor
-            glow.shadowColor = NSColor.white.cgColor; glow.shadowOffset = .zero
+            glow.frame = rect; glow.path = shape; glow.fillColor = tint.withAlphaComponent(0.02).cgColor
+            glow.shadowColor = tint.cgColor; glow.shadowOffset = .zero
             glow.shadowRadius = petSize / 48 * (style.glowRadius ?? 4)
             glow.shadowOpacity = Float(style.glowOpacity ?? 0.12); glow.shadowPath = shape
         }
         layer.position = center
         layer.setAffineTransform(orientation)
         layer.opacity = opacity; layer.isHidden = false
+    }
+    private static func parseColor(_ hex: String?) -> NSColor {
+        guard let hex, hex.hasPrefix("#"), let bits = UInt64(hex.dropFirst(), radix: 16) else { return .white }
+        let rgba = hex.count == 9 ? bits : (bits << 8) | 255
+        return NSColor(
+            calibratedRed: Double((rgba >> 24) & 255) / 255,
+            green: Double((rgba >> 16) & 255) / 255,
+            blue: Double((rgba >> 8) & 255) / 255,
+            alpha: Double(rgba & 255) / 255
+        )
     }
 }

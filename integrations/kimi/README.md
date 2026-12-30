@@ -1,6 +1,6 @@
 # Native Kimi Code integration
 
-> v0.2.0 提供统一安装维护：设置 → 插件 → 工具菜单可自检、安装、更新和移除所属集成，使用当前用户 Char 稳定运行目录。以下保留手动安装步骤。详见[能力插件开发指南](../../docs/plugin-development.md)。
+> v0.3.0 内置 `kimi-desktop.charintegration` 与 `kimi-cli.charintegration` 能力包：在保留 `config.toml` 原地幂等维护与 `wire.jsonl` 监控的基础上，对接本地运行的 Kimi Agent Protocol（KAP `1.0.0`）服务（`server/instances/*.json` + `server.token`），为 Kimi Code Desktop（及由本地 KAP 实例承载的 CLI 会话）提供启动在途请求同步与**魔法气泡（审批 + 问卷 + 短回复）**。详见[接入事实](facts.md)与[能力插件开发指南](../../docs/plugin-development.md)。
 
 Supported installed contracts: Kimi Code CLI **2.1.1**, Kimi Code App **1.0.4**.
 The native hooks identify the interface with `client_type`; Char reads only

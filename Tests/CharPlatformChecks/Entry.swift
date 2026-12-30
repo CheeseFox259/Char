@@ -246,6 +246,7 @@ import ServiceManagement
         try! await pluginPlatformChecks()
         try! petSkinChecks()
         try! petSkinV2Checks()
+        try! appearanceV3AndPresetChecks()
         try! installedIconLiveChecks()
         performanceChecks()
         try! imageCacheChecks()

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import CharCore
+import CharPlatform
 import QuartzCore
 
 /// One native key panel shared by the necessary session chooser and request feedback.
@@ -24,16 +25,18 @@ import QuartzCore
         guard !disposed, isVisible, !expanding, let formContent else { return false }
         return (formContent.layer?.presentation()?.opacity ?? Float(formContent.alphaValue)) >= 0.99
     }
-    init<Content: View>(content: Content, frame: NSRect, shell: NSImage?) {
+    init<Content: View>(content: Content, frame: NSRect, shell: NSImage?, isPixelStyle: Bool = false) {
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
-        root.wantsLayer = true; root.layer?.cornerRadius = 20; root.layer?.masksToBounds = true
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 20
+        root.layer?.masksToBounds = true
         let blur = NSVisualEffectView(frame: root.bounds)
         blur.wantsLayer = true
         blur.material = .hudWindow; blur.blendingMode = .behindWindow; blur.state = .active
         blur.autoresizingMask = [.width, .height]
         blurBackground = blur
-        let background = NSHostingView(rootView: InteractionBubbleShell(shell: shell))
+        let background = NSHostingView(rootView: InteractionBubbleShell(shell: shell, isPixelStyle: isPixelStyle))
         background.frame = root.bounds; background.autoresizingMask = [.width, .height]
         let form = NSHostingView(rootView: content.frame(width: frame.width))
         form.frame = root.bounds; form.autoresizingMask = [.width, .height]
@@ -116,6 +119,7 @@ import QuartzCore
 struct SessionChoicesView: View {
     let choices: [SessionVisit]
     let label: (SessionVisit) -> String
+    var detail: (SessionVisit) -> String? = { $0.project }
     let state: (SessionVisit) -> String
     let select: (SessionVisit) -> Void
     let layoutChanged: () -> Void
@@ -129,7 +133,7 @@ struct SessionChoicesView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(label(choice)).font(.headline).lineLimit(1).truncationMode(.middle)
                             HStack {
-                                if let project = choice.project { Text(project).lineLimit(1).truncationMode(.middle) }
+                                if let detailText = detail(choice) { Text(detailText).lineLimit(1).truncationMode(.middle) }
                                 Spacer(); Text(state(choice))
                             }.font(.caption).foregroundStyle(.secondary)
                         }.padding(8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -169,13 +173,17 @@ extension CompanionRuntime {
         let size = NSSize(width: min(width, usable.width - 16), height: min(height, usable.height - 16))
         let x = min(max(usable.minX + 8, bubble.midX - size.width / 2), usable.maxX - size.width - 8)
         let y = bubble.minY - size.height - 8 >= usable.minY ? bubble.minY - size.height - 8 : min(usable.maxY - size.height - 8, bubble.maxY + 8)
+        let isPixelStyle = bubbleVisualStyle(for: workEnd) == .pixel
         let next = CompanionInteractionPanel(content: content,
-            frame: NSRect(origin: NSPoint(x: x, y: max(usable.minY + 8, y)), size: size), shell: appearanceAsset(bubbleStyle?.shell))
+            frame: NSRect(origin: NSPoint(x: x, y: max(usable.minY + 8, y)), size: size),
+            shell: appearanceAsset(resolvedBubbles.shell, maxPixels: 128),
+            isPixelStyle: isPixelStyle)
         next.contentView?.layoutSubtreeIfNeeded()
         if next.formContentHeight > usable.height - 16 { next.dispose(); return false }
         next.onDismiss = { [weak self] in self?.closeInteraction() }
         next.onContentOverflow = onOverflow
         interactionPanel = next
+        _ = playBoundAppearanceSound("panelOpen")
         next.expand(from: bubble, source: button, within: usable, reducedMotion: panel.surface.reducesMotionForDiagnostics)
         return true
     }
@@ -187,6 +195,8 @@ extension CompanionRuntime {
         Task { if let anchor = await capture.value { releaseOrigin(anchor) } }
     }
     func closeInteraction() {
+        removeQuickCommandKeyMonitor()
+        quickCommandOpen = false
         interactionPanel?.dispose(); interactionPanel = nil; discardInteractionSource()
         interactionIsFeedback = false; router.closeFeedback()
     }
@@ -194,18 +204,24 @@ extension CompanionRuntime {
 
 @MainActor private struct InteractionBubbleShell: View {
     let shell: NSImage
-    init(shell: NSImage?) {
-        let image = (shell?.copy() as? NSImage) ?? BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) {
+    let isPixelStyle: Bool
+    init(shell: NSImage?, isPixelStyle: Bool = false) {
+        self.isPixelStyle = isPixelStyle
+        let base = (shell?.copy() as? NSImage) ?? BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) {
             BubbleDrawing.shell(in: NSRect(x: 0, y: 0, width: 44, height: 44), tint: .clear)
         }
+        base.size = NSSize(width: 44, height: 44)
+        let image = isPixelStyle ? PixelBubbleArtwork.pixelate(base) : base
         image.size = NSSize(width: 44, height: 44)
         self.shell = image
     }
     var body: some View {
         RoundedRectangle(cornerRadius: 20).fill(Color.clear)
             .overlay {
-                Image(nsImage: shell).resizable(capInsets: EdgeInsets(top: shell.size.height / 2 - 1,
-                    leading: shell.size.width / 2 - 1, bottom: shell.size.height / 2 - 1, trailing: shell.size.width / 2 - 1))
+                Image(nsImage: shell)
+                    .resizable(capInsets: EdgeInsets(top: shell.size.height / 2 - 1,
+                        leading: shell.size.width / 2 - 1, bottom: shell.size.height / 2 - 1, trailing: shell.size.width / 2 - 1))
+                    .interpolation(isPixelStyle ? .none : .high)
                     .allowsHitTesting(false)
             }.clipShape(RoundedRectangle(cornerRadius: 20))
     }

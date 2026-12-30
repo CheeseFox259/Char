@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 3,
+  "id": "builtin.agent.kimiCLI",
+  "name": "Kimi CLI",
+  "version": "0.3.0",
+  "workEnd": "kimiCLI",
+  "clientInterface": "cli",
+  "bundleIdentifier": "dev.warp.Warp-Stable",
+  "sharedGroup": "com.kimi.code",
+  "summary": "Kimi Code 实时会话监控与本地 KAP 1.0.0 魔法气泡（审批、问卷、短回复）。",
+  "adapter": {
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "protocolVersion": 1,
+    "capabilities": [
+      "monitor",
+      "lifecycle",
+      "feedback",
+      "intervention"
+    ],
+    "configuration": {},
+    "configSchema": [
+      {
+        "key": "settingsFile",
+        "title": "Kimi config.toml 路径",
+        "kind": "path",
+        "placeholder": "~/.kimi-code/config.toml",
+        "detail": "留空使用 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml）。"
+      }
+    ]
+  }
+}

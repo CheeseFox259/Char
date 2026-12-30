@@ -1,13 +1,10 @@
-import datetime
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
-import select
 import shlex
 import shutil
-import socket
 import stat
 import sys
 import tempfile
@@ -16,14 +13,17 @@ import time
 
 sys.dont_write_bytecode = True
 
+ROOT = Path(__file__).resolve().parent
+if not (ROOT / 'char_adapter_runtime.py').is_file():
+    sys.path.insert(0, str(ROOT.parent / 'native'))
+
 from char_adapter_runtime import ProtocolOutput, serve
-from hook import UUID
+from char_hook_feedback import HookFeedbackBroker, private_socket_directory
 
 
 PLUGIN_ID = 'com.char.integration.antigravity-cli'
-HOOKS = ('PreInvocation', 'Stop')
 FILE_LIMIT = 1024 * 1024
-PACKET_LIMIT = 1024
+QUESTION_MATCHER = 'ask_question|ask_user'
 
 
 def fingerprint(content):
@@ -59,39 +59,14 @@ def atomic_write(path, content, mode=0o600, previous=None):
         Path(temporary).unlink(missing_ok=True)
 
 
-def private_directory(path):
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError('Unsafe private directory')
-
-
-def validated_packet(packet):
-    if len(packet) > PACKET_LIMIT:
-        return None
-    try:
-        payload = json.loads(packet)
-        native_id = payload['nativeID']
-        timestamp = payload['timestamp']
-        state = payload['state']
-        if not UUID.fullmatch(native_id) or not timestamp.endswith('Z'):
-            return None
-        datetime.datetime.fromisoformat(timestamp[:-1] + '+00:00')
-        event = {'workEnd': PLUGIN_ID, 'nativeID': native_id, 'timestamp': timestamp, 'state': state}
-        if state == 'stopped' and payload.get('reason') in ('turnEnded', 'failure', 'unclassified'):
-            event['reason'] = payload['reason']
-        elif state != 'running':
-            return None
-        return event
-    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
-        return None
+def _reject_submission(_record, _answers):
+    raise ValueError('Antigravity CLI does not support inline feedback submission')
 
 
 class Adapter:
     def __init__(self, emit):
         self.emit = emit
-        self.lock = threading.Lock()
-        self.subscription = None
+        self.lock = threading.RLock()
         self.work_end = os.environ.get('CHAR_WORK_END', PLUGIN_ID)
         config = json.loads(os.environ.get('CHAR_PLUGIN_CONFIG', '{}'))
         home = Path.home()
@@ -101,8 +76,18 @@ class Adapter:
         self.install_root = support / 'antigravity-cli'
         scope = fingerprint(os.fsencode(support))[:24]
         self.socket_path = Path('/tmp') / f'char-agy-{os.getuid()}-{scope}' / 'events.sock'
-        self.content = Path(__file__).with_name('hook.py').read_bytes()
+        hook_source = ROOT / 'hook.py'
+        if not hook_source.is_file():
+            hook_source = ROOT / 'client-extension/hook.py'
+        self.content = hook_source.read_bytes()
         self.bridge = self.install_root / f'hook-{fingerprint(self.content)[:24]}.py'
+        self.broker = HookFeedbackBroker(
+            PLUGIN_ID,
+            self.socket_path,
+            self.emit,
+            _reject_submission,
+            emit_intervention_on_accept=False,
+        )
 
     @staticmethod
     def config_path(config, key, default):
@@ -113,11 +98,26 @@ class Adapter:
 
     def expected_hooks(self):
         block = {}
-        for hook in HOOKS:
+        for hook in ('PreInvocation', 'Stop'):
             command = shlex.join([sys.executable, str(self.bridge), str(self.socket_path), str(self.cli_root), hook])
             fallback = shlex.quote('{"decision":"allow"}' if hook == 'Stop' else '{}')
-            block[hook] = [{'type': 'command', 'timeout': 1,
-                            'command': f"{command} 2>/dev/null || printf '%s\\n' {fallback}"}]
+            block[hook] = [{
+                'type': 'command',
+                'timeout': 1,
+                'command': f"{command} 2>/dev/null || printf '%s\\n' {fallback}",
+            }]
+        pre_cmd = shlex.join([
+            sys.executable, str(self.bridge), str(self.socket_path), str(self.cli_root), 'PreToolUse',
+        ])
+        pre_fallback = shlex.quote('{"decision":"allow"}')
+        block['PreToolUse'] = [{
+            'matcher': QUESTION_MATCHER,
+            'hooks': [{
+                'type': 'command',
+                'timeout': 1,
+                'command': f"{pre_cmd} 2>/dev/null || printf '%s\\n' {pre_fallback}",
+            }],
+        }]
         return block
 
     def current_config(self):
@@ -139,12 +139,12 @@ class Adapter:
         try:
             _, configuration = self.current_config()
             if PLUGIN_ID not in configuration:
-                return {'status': 'notInstalled', 'detail': '请为 Antigravity CLI 安装集成 Hook。'}
+                return {'status': 'notInstalled', 'detail': '请为 Antigravity CLI 安装集成 Hook（含提问提醒与 Warp 精准跳转）。'}
             block = configuration[PLUGIN_ID]
             if not self.owns_block(block):
                 return {'status': 'unavailable', 'detail': 'Antigravity 的同名 Hook 已被修改或不属于 Char。'}
             if block != self.expected_hooks():
-                return {'status': 'reloadRequired', 'detail': '请从 Char 的插件菜单更新集成。'}
+                return {'status': 'reloadRequired', 'detail': '请从 Char 的插件菜单更新集成以加载最新 CLI Hook 配置。'}
             helper = read_file(self.bridge)
             if helper is None:
                 return {'status': 'reloadRequired', 'detail': 'Hook 脚本缺失，请从 Char 的插件菜单更新集成。'}
@@ -152,14 +152,14 @@ class Adapter:
                 return {'status': 'unavailable', 'detail': 'Hook 脚本已被修改；Char 不会覆盖。'}
             if not shutil.which('agy'):
                 return {'status': 'unavailable', 'detail': 'Char 的 PATH 中找不到 Antigravity CLI (agy)。'}
-            return {'status': 'ready', 'detail': 'CLI Hook 配置已核对；新开 agy 会话后，在 /hooks 查看是否加载。'}
+            return {'status': 'ready', 'detail': 'CLI Hook 已核对（支持运行/结束/提问提醒与 Warp 精准跳转）；新开 agy 会话后在 /hooks 查看。'}
         except (OSError, ValueError, RecursionError):
             return {'status': 'unavailable', 'detail': '无法读取 Antigravity 的 Hook 配置；未修改任何文件。'}
 
     def maintain(self, method):
         if method != 'uninstall' and not shutil.which('agy'):
             raise ValueError('agy is not available')
-        private_directory(self.install_root)
+        private_socket_directory(self.install_root)
         lock = os.open(self.install_root / 'maintenance.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
         with os.fdopen(lock, 'wb') as guard:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -199,63 +199,15 @@ class Adapter:
                 atomic_write(self.hooks, content, mode, raw)
         if method == 'uninstall':
             return {'status': 'notInstalled', 'detail': '已移除 Char Hook；保留备份和旧会话的兼容脚本。'}
-        return {'status': 'reloadRequired', 'detail': '已配置 Hook；请新开 agy 会话，在 /hooks 查看。'}
-
-    def receive(self, receiver, wake):
-        try:
-            while True:
-                readable, _, _ = select.select([wake, receiver], [], [])
-                if wake in readable:
-                    return
-                packet = receiver.recv(PACKET_LIMIT + 1)
-                event = validated_packet(packet)
-                if event:
-                    self.emit({'event': event})
-        except (OSError, TimeoutError):
-            self.emit.abort()
+        return {'status': 'reloadRequired', 'detail': '已配置 CLI Hook；请新开 agy 会话，在 /hooks 查看。'}
 
     def start(self):
-        if self.subscription is not None:
-            return
         if self.work_end != PLUGIN_ID or self.inspect()['status'] != 'ready':
             raise ValueError('Antigravity CLI Hook is not ready')
-        private_directory(self.socket_path.parent)
-        lock = os.open(self.socket_path.with_suffix('.lock'), os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
-        receiver = wake = notify = None
-        bound = False
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.socket_path.unlink(missing_ok=True)
-            receiver = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-            receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256 * 1024)
-            receiver.bind(str(self.socket_path))
-            bound = True
-            wake, notify = socket.socketpair()
-            worker = threading.Thread(target=self.receive, args=(receiver, wake), daemon=True)
-            worker.start()
-            self.subscription = worker, receiver, wake, notify, lock
-        except BaseException:
-            if bound:
-                self.socket_path.unlink(missing_ok=True)
-            for channel in (receiver, wake, notify):
-                if channel is not None:
-                    channel.close()
-            os.close(lock)
-            raise
+        self.broker.start()
 
     def stop(self):
-        if self.subscription is None:
-            return
-        worker, receiver, wake, notify, lock = self.subscription
-        self.subscription = None
-        notify.close()
-        worker.join(timeout=.5)
-        wake.close()
-        receiver.close()
-        try:
-            self.socket_path.unlink(missing_ok=True)
-        finally:
-            os.close(lock)
+        self.broker.stop()
 
     def handle(self, request, deadline):
         method = request['method']
@@ -279,8 +231,9 @@ class Adapter:
             self.lock.release()
 
 
-os.umask(0o077)
-output = ProtocolOutput()
-adapter = Adapter(output)
-serve(adapter.handle, adapter.stop, output, frame_limit=64 * 1024,
-      error='Antigravity CLI 操作失败：请自检并确认 Hook 配置可用、未被其他程序修改。')
+if __name__ == '__main__':
+    os.umask(0o077)
+    output = ProtocolOutput()
+    adapter = Adapter(output)
+    serve(adapter.handle, adapter.stop, output, frame_limit=256 * 1024,
+          error='Antigravity CLI 操作失败：请自检并确认 Hook 配置可用、未被其他程序修改。')

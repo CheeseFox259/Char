@@ -80,3 +80,9 @@ try originPolicyChecks()
 print("CharCore: original/latest/disabled, failed visit, generic origin preference and migration passed")
 
 try companionPresentationChecks()
+
+try LoungeBridgeChecks().run()
+print("CharCore: Lounge bridge checks passed")
+
+try Phase1CoreChecks().run()
+print("CharCore: Phase 1 pinned origin, live sync, deadline, graded delivery and configSchema checks passed")

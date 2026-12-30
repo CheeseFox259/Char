@@ -36,7 +36,10 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
     let derived = temp.appendingPathComponent("derived.charpet")
     try fm.copyItem(at: sample, to: derived)
     var derivedJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: derived.appendingPathComponent("manifest.json"))) as! [String: Any]
-    derivedJSON.removeValue(forKey: "appIcon"); derivedJSON["id"] = "char.derived-icon-check"
+    var derivedModules = derivedJSON["modules"] as! [String: Any]
+    derivedModules.removeValue(forKey: "icon")
+    derivedJSON["modules"] = derivedModules
+    derivedJSON["id"] = "char.derived-icon-check"
     try fm.removeItem(at: derived.appendingPathComponent(manifest.appIcon!))
     try JSONSerialization.data(withJSONObject: derivedJSON).write(to: derived.appendingPathComponent("manifest.json"))
     let derivedStore = try PetSkinStore(directory: temp.appendingPathComponent("derived-store"))
@@ -58,9 +61,13 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
     let manifestURL = slow.appendingPathComponent("manifest.json")
     var slowJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as! [String: Any]
     slowJSON["id"] = "char.slow-check"
-    var slowClips = slowJSON["clips"] as! [String: [String: Any]]
+    var slowModules = slowJSON["modules"] as! [String: Any]
+    var slowPet = slowModules["pet"] as! [String: Any]
+    var slowClips = slowPet["clips"] as! [String: [String: Any]]
     for key in slowClips.keys { slowClips[key]!["fps"] = 1 }
-    slowJSON["clips"] = slowClips
+    slowPet["clips"] = slowClips
+    slowModules["pet"] = slowPet
+    slowJSON["modules"] = slowModules
     try JSONSerialization.data(withJSONObject: slowJSON).write(to: manifestURL)
     let slowStore = try PetSkinStore(directory: temp.appendingPathComponent("slow-store"))
     let slowManifest = try slowStore.importPackage(at: slow)
@@ -98,8 +105,11 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
     }
     try reject("version") { root in try changeManifest(root) { $0["schemaVersion"] = 1 } }
     try reject("path") { root in try changeManifest(root) { object in
-        var clips = object["clips"] as! [String: Any]
-        clips["idle"] = ["fps":24,"frames":["../outside.png","../outside.png"]]; object["clips"] = clips
+        var modules = object["modules"] as! [String: Any]
+        var pet = modules["pet"] as! [String: Any]
+        var clips = pet["clips"] as! [String: Any]
+        clips["idle"] = ["fps":24,"frames":["../outside.png","../outside.png"]]
+        pet["clips"] = clips; modules["pet"] = pet; object["modules"] = modules
     } }
     try reject("missing") { root in try fm.removeItem(at: root.appendingPathComponent("frames/idle-000.png")) }
     try reject("symlink") { root in
@@ -107,7 +117,10 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
         try fm.createSymbolicLink(at: root.appendingPathComponent("frames/idle-000.png"), withDestinationURL: sample.appendingPathComponent("frames/idle-000.png"))
     }
     try reject("missingClip") { root in try changeManifest(root) { object in
-        var clips = object["clips"] as! [String: Any]; clips.removeValue(forKey: "edgeHide"); object["clips"] = clips
+        var modules = object["modules"] as! [String: Any]
+        var pet = modules["pet"] as! [String: Any]
+        var clips = pet["clips"] as! [String: Any]; clips.removeValue(forKey: "edgeHide")
+        pet["clips"] = clips; modules["pet"] = pet; object["modules"] = modules
     } }
     try reject("extraFile") { root in try Data("untrusted".utf8).write(to: root.appendingPathComponent("run.sh")) }
     let link = temp.appendingPathComponent("linked.charpet")
@@ -115,8 +128,17 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
     do { _ = try PetSkinStore.validatePackage(at: link); throw PetSkinCheckFailure.failed("accepted linked package") }
     catch is PetSkinCheckFailure { throw PetSkinCheckFailure.failed("accepted linked package") }
     catch {}
-    try reject("canvas") { root in try changeManifest(root) { $0["canvasSize"] = ["width":64,"height":64] } }
-    try reject("iconPath") { root in try changeManifest(root) { $0["appIcon"] = "../outside.png" } }
+    try reject("canvas") { root in try changeManifest(root) { object in
+        var modules = object["modules"] as! [String: Any]
+        var pet = modules["pet"] as! [String: Any]
+        pet["canvasSize"] = ["width":64,"height":64]
+        modules["pet"] = pet; object["modules"] = modules
+    } }
+    try reject("iconPath") { root in try changeManifest(root) { object in
+        var modules = object["modules"] as! [String: Any]
+        modules["icon"] = ["appIcon": "../outside.png"]
+        object["modules"] = modules
+    } }
     try reject("iconMissing") { root in try fm.removeItem(at: root.appendingPathComponent(manifest.appIcon!)) }
     try reject("iconRGB") { root in
         let url = root.appendingPathComponent(manifest.appIcon!)
@@ -132,8 +154,11 @@ private func skinRequire(_ condition: @autoclosure () -> Bool, _ message: String
         var data = try Data(contentsOf: url); data[25] = 2; try data.write(to: url)
     }
     try reject("rate") { root in try changeManifest(root) { object in
-        var clips = object["clips"] as! [String: Any], idle = clips["idle"] as! [String: Any]
-        idle["fps"] = 100; clips["idle"] = idle; object["clips"] = clips
+        var modules = object["modules"] as! [String: Any]
+        var pet = modules["pet"] as! [String: Any]
+        var clips = pet["clips"] as! [String: Any], idle = clips["idle"] as! [String: Any]
+        idle["fps"] = 100; clips["idle"] = idle
+        pet["clips"] = clips; modules["pet"] = pet; object["modules"] = modules
     } }
     try store.delete(id: manifest.id)
     let afterDelete = try PetSkinStore(directory: temp.appendingPathComponent("store"))

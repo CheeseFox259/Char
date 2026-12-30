@@ -58,7 +58,77 @@ enum HomeCheckFailure: Error { case failed(String) }
     shortcut.updateHold(false)
     shortcut.retry()
     try checkHome(shortcut.status == .inactive && service.registrations == 3, "retry outside Hold does not register")
-    print("CharPlatform: Hold-only shortcut registration, failure, retry and gated action checks passed")
+
+    let quickService = MockHomeHotKey()
+    var quickInvocations = 0
+    let quick = QuickCommandShortcutController(service: quickService) { quickInvocations += 1 }
+    quick.setEnabled(false)
+    try checkHome(quickService.registrations == 0 && quick.status == .inactive, "disabled quick command must not register")
+    quick.setEnabled(true)
+    try checkHome(quickService.registrations == 1 && quick.status == .registered, "enabled quick command registers shortcut")
+    quickService.fire()
+    try checkHome(quickInvocations == 1, "quick command shortcut fires action")
+    quickService.result = -9878
+    quick.setEnabled(false)
+    quick.setEnabled(true)
+    try checkHome(quick.status == .failed(-9878), "quick command conflict reports failed status")
+    quickService.result = 0
+    quick.retry()
+    quickService.fire()
+    try checkHome(quick.status == .registered && quickInvocations == 2, "quick command retry recovers")
+    quick.setEnabled(false)
+    try checkHome(quick.status == .inactive, "disabling quick command unregisters")
+
+    // Verify off-main-thread ForegroundFocusMonitor single-screen suppression and multi-screen background sampling.
+    var screenCount = 1
+    let frontPID: Int32? = 4242
+    final class MonitorBox: @unchecked Sendable {
+        let lock = NSLock()
+        var queries = 0
+        var allOffMainThread = true
+        var delivered: [ForegroundDisplaySnapshot?] = []
+    }
+    let box = MonitorBox()
+    let focusMonitor = ForegroundFocusMonitor(
+        configuration: .init(coalesceInterval: 0.02, untrustedFallbackInterval: 0.5),
+        screenCountProvider: { screenCount },
+        frontmostPIDProvider: { frontPID },
+        trustProvider: { true },
+        snapshotReader: { pid in
+            let offMain = !Thread.isMainThread
+            box.lock.lock()
+            box.queries += 1
+            box.allOffMainThread = box.allOffMainThread && offMain
+            box.lock.unlock()
+            return ForegroundDisplaySnapshot(processID: pid, bounds: CGRect(x: 10, y: 10, width: 100, height: 100), displayID: 7, observedAt: 1)
+        },
+        onSnapshot: { snap in
+            box.lock.lock()
+            box.delivered.append(snap)
+            box.lock.unlock()
+        }
+    )
+    focusMonitor.start()
+    try checkHome(focusMonitor.activeObservedPID == nil, "single display must not activate background window polling")
+    screenCount = 2
+    focusMonitor.refreshNow()
+    let waitUntil = Date().addingTimeInterval(0.5)
+    while Date() < waitUntil {
+        box.lock.lock()
+        let count = box.delivered.count
+        box.lock.unlock()
+        if count >= 1 { break }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    focusMonitor.stop()
+    box.lock.lock()
+    let finalQueries = box.queries
+    let allOffMain = box.allOffMainThread
+    let deliveredDisplay = box.delivered.first??.displayID
+    box.lock.unlock()
+    try checkHome(finalQueries >= 1 && allOffMain && deliveredDisplay == 7, "focus geometry queries must run off the main thread and deliver display snapshots")
+
+    print("CharPlatform: Hold-only shortcut, Quick Command shortcut and background focus monitor checks passed")
 }
 
 @MainActor func workEndDestinationChecks() async throws {

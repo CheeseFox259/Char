@@ -70,6 +70,7 @@ import CharPlatform
         let placement: PetPlacement
         let petSize: Double
         let distance: Double
+        let limit: Int?
         let behavior: PetSkinBehavior?
     }
     private var lastLayout: LayoutKey?
@@ -80,9 +81,18 @@ import CharPlatform
     private var scrollPolicy = CompanionScrollPolicy()
     private var presentation = CompanionPresentation()
     private var occlusionObserver: NSObjectProtocol?
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var idleFrameTimer: Timer?
+    private var idleFrameInterval: TimeInterval = 0
+    private var growthTimer: Timer?
     // Isolated performance replay only; never changes the system pointer.
-    var performancePointer: ((TimeInterval) -> NSPoint)?
-    var performanceFrame: ((TimeInterval) -> Void)?
+    var performancePointer: ((TimeInterval) -> NSPoint)? {
+        didSet { if performancePointer != nil { ensureClock() } }
+    }
+    var performanceFrame: ((TimeInterval) -> Void)? {
+        didSet { if performanceFrame != nil { ensureClock() } }
+    }
     var capacity: Int { runtime.appearanceCapacity(for: placement) }
     var canCycle: Bool { runtime.snapshot.bubbles.count > capacity }
     var reducesMotionForDiagnostics: Bool { reducedMotion }
@@ -92,7 +102,9 @@ import CharPlatform
     private var growthNeedsFinalSample = false
     private var overflowArtwork: NSImage?
     private var overflowCount = -1
+    private var overflowStyleRevision = ""
     private var lastReduced: Bool?
+    private var lastHostIdleMotion: Bool?
     private var reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     private let workspaceNotifications = NSWorkspace.shared.notificationCenter
     private var displayOptionsObserver: NSObjectProtocol?
@@ -105,6 +117,7 @@ import CharPlatform
         let pet: NSRect
         let placement: PetPlacement
         let generation: Int
+        let styleRevision: String
         let opacity: CGFloat
     }
     private var desktopGeometry: DesktopGeometry?
@@ -113,6 +126,9 @@ import CharPlatform
     private let scene = CALayer()
     private let desktopContent = CALayer()
     private let edgeBoundary = CompanionEdgeBoundary()
+    private let particles = CompanionParticles()
+    var activeParticleBurstCount: Int { particles.activeBurstLayerCount }
+    var activeAmbientParticleKeys: Set<String> { particles.activeAmbientKeys }
     private var lastFocusedDisplay: String?
     private let desktopMask = CAShapeLayer()
     private var desktopClip = NSRect.zero
@@ -144,19 +160,56 @@ import CharPlatform
             }
         }
         pet.reducedMotion = reducedMotion
+        installPointerWakeMonitors()
         refresh()
     }
     deinit {
         if let displayOptionsObserver { workspaceNotifications.removeObserver(displayOptionsObserver) }
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
+        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
+        idleFrameTimer?.invalidate()
+        growthTimer?.invalidate()
     }
     func dispose() {
         clock?.invalidate(); clock = nil
+        idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+        growthTimer?.invalidate(); growthTimer = nil
+        if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor); self.globalMouseMonitor = nil }
+        if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor); self.localMouseMonitor = nil }
         burstLayers.forEach { $0.removeFromSuperlayer() }; burstLayers.removeAll()
+        particles.clearAll()
         if let displayOptionsObserver { workspaceNotifications.removeObserver(displayOptionsObserver) }
         displayOptionsObserver = nil
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
         occlusionObserver = nil
+    }
+
+    private func installPointerWakeMonitors() {
+        guard !runtime.demo else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleAmbientPointerMove() }
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.handleAmbientPointerMove() }
+            return event
+        }
+    }
+
+    private func handleAmbientPointerMove() {
+        guard clock == nil, let window, window.isVisible else { return }
+        let screenPoint = NSEvent.mouseLocation
+        guard window.frame.insetBy(dx: -36, dy: -36).contains(screenPoint) else {
+            if !window.ignoresMouseEvents { window.ignoresMouseEvents = true }
+            return
+        }
+        let local = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+        let desired = hitTest(local) == nil
+        if window.ignoresMouseEvents != desired {
+            window.ignoresMouseEvents = desired
+        }
+        ensureClock()
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -176,6 +229,7 @@ import CharPlatform
         guard let window else { return }
         trace("occlusion")
         presentation.visibilityChanged(window.occlusionState.contains(.visible), at: ProcessInfo.processInfo.systemUptime)
+        syncAmbientParticles()
         updatePresentation(); ensureClock()
     }
     func prepareSpaceAppearance() {
@@ -186,10 +240,15 @@ import CharPlatform
     private(set) var refreshCount = 0
     func refresh() {
         refreshCount += 1
+        let policies = runtime.settings.effectiveGroupPolicies
         growthDates = Dictionary(uniqueKeysWithValues: runtime.snapshot.bubbles.compactMap { bubble in
-            bubble.oldestWaiting?.firstNotifiedAt.map { (bubble.workEnd, $0) }
+            guard let waiting = bubble.oldestWaiting,
+                  (policies[.forReason(waiting.reason)] ?? .standard) != .quietBadge,
+                  let notifiedAt = waiting.firstNotifiedAt else { return nil }
+            return (bubble.workEnd, notifiedAt)
         })
-        growthUntil = (growthDates.values.max() ?? .distantPast).addingTimeInterval(AttentionFeedback.escalationSeconds)
+        let agingDuration = runtime.resolvedBubbles.aging.duration
+        growthUntil = (growthDates.values.max() ?? .distantPast).addingTimeInterval(max(AttentionFeedback.escalationSeconds, agingDuration))
         growthNeedsFinalSample = true
         if !presentation.isMoving { placement = runtime.petPlacement }
         layoutVisibleBubbles()
@@ -198,11 +257,16 @@ import CharPlatform
             NSAccessibilityCustomAction(name: runtime.localized("下一组气泡", "Next Agent bubbles"), target: self, selector: #selector(nextBubbles)),
             NSAccessibilityCustomAction(name: runtime.localized("上一组气泡", "Previous Agent bubbles"), target: self, selector: #selector(previousBubbles))])
         ([pet] + buttons).forEach { $0.refreshAccessibilityActions() }
-        pet.setAccessibilityLabel(runtime.snapshot.hold == nil ? runtime.localized("Char 桌宠，当前不可回城", "Char companion, no return origin") : runtime.localized("回城，返回保存的起点，Control+B", "Return to origin, Control+B") + (runtime.snapshot.hold?.anchor.accuracy == .application ? runtime.localized("，应用级降级", ", application fallback") : ""))
+        let pinnedNote = runtime.isHoldPinned ? runtime.localized("，已钉住起点", ", pinned origin") : ""
+        pet.setAccessibilityLabel(runtime.snapshot.hold == nil ? runtime.localized("Char 桌宠，当前不可回城", "Char companion, no return origin") : runtime.localized("回城，返回保存的起点，Control+B", "Return to origin, Control+B") + pinnedNote + (runtime.snapshot.hold?.anchor.accuracy == .application ? runtime.localized("，应用级降级", ", application fallback") : ""))
         for button in buttons { button.refreshArtwork() }
         pet.refreshPetArtwork()
+        updateOverflowArtwork()
         updateBubbleGrowth(force: true)
         configureIdle()
+        updateDesktopClip()
+        syncAmbientParticles()
+        reconcileGrowthClock()
         ensureClock()
     }
     private func layoutVisibleBubbles(animated: Bool = false) {
@@ -218,7 +282,7 @@ import CharPlatform
             buttons.append(button); addSubview(button); button.attachArtwork(to: sceneLayer!)
         }
         offset = ends.count <= capacity ? 0 : CompanionGeometry.normalizedOffset(offset, count: ends.count)
-        let key = LayoutKey(ends: ends, offset: offset, placement: placement, petSize: runtime.petSize, distance: runtime.effectiveBubbleDistance,behavior: runtime.appearanceBehavior)
+        let key = LayoutKey(ends: ends, offset: offset, placement: placement, petSize: runtime.petSize, distance: runtime.effectiveBubbleDistance,limit: runtime.effectiveBubbleLimit,behavior: runtime.appearanceBehavior)
         guard key != lastLayout else { return }
         lastLayout = key
         pet.placement = placement
@@ -226,7 +290,7 @@ import CharPlatform
         if pet.frame != petFrame { pet.frame = petFrame }
         pet.presentPetFrame(petFrame)
         let center = NSPoint(x: petFrame.midX, y: petFrame.midY)
-        let slots = CompanionGeometry.layout(count: ends.count,offset: offset,placement: placement,petSize: runtime.petSize,bubbleDistance: runtime.effectiveBubbleDistance,limit: runtime.appearanceBehavior?.bubbleCapacity,arcDegrees: runtime.appearanceBehavior?.bubbleArcDegrees ?? 140,startDegrees: runtime.appearanceBehavior?.bubbleStartDegrees ?? 90,clockwise: runtime.appearanceBehavior?.bubbleClockwise ?? false)
+        let slots = CompanionGeometry.layout(count: ends.count,offset: offset,placement: placement,petSize: runtime.petSize,bubbleDistance: runtime.effectiveBubbleDistance,limit: runtime.effectiveBubbleLimit,arcDegrees: runtime.appearanceBehavior?.bubbleArcDegrees ?? 140,startDegrees: runtime.appearanceBehavior?.bubbleStartDegrees ?? 90,clockwise: runtime.appearanceBehavior?.bubbleClockwise ?? false)
         var targets: [WorkEnd: (NSRect, Bool)] = [:]
         var foldingCenter = center
         overflow.isHidden = !slots.contains { $0.primaryIndex == nil }
@@ -275,8 +339,9 @@ import CharPlatform
     }
     @discardableResult func cycleBubbles(by step: Int) -> Bool {
         guard canCycle, step != 0 else { return false }
-        orbitUntil = reducedMotion ? 0 : ProcessInfo.processInfo.systemUptime + (runtime.bubbleStyle?.orbitDuration ?? 0.24)
+        orbitUntil = reducedMotion ? 0 : ProcessInfo.processInfo.systemUptime + runtime.resolvedEffects.orbitDuration
         offset += step; layoutVisibleBubbles(animated: true)
+        ensureClock()
         return true
     }
     // Inspect submitted animations in the explicit orbit regression fixture.
@@ -327,15 +392,69 @@ import CharPlatform
         guard let button = buttons.first(where: { $0.renderedWorkEnd == workEnd }),
               !button.isHidden, let host = sceneLayer,
               let burst = button.dismissalFragments(reducedMotion: reducedMotion) else { return }
+        let center = CGPoint(x: button.presentationFrame.midX, y: button.presentationFrame.midY)
+        emitParticleBurst("bubbleShatter", at: center)
         // At most two overlapping bursts; neither rendering nor cleanup uses a timer.
         if burstLayers.count == 2 { burstLayers.removeFirst().removeFromSuperlayer() }
         burstLayers.append(burst)
         host.addSublayer(burst)
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reducedMotion ? 0.16 : (runtime.bubbleStyle?.shatterDuration ?? 0.4)+0.02)) { [weak self, weak burst] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reducedMotion ? 0.16 : runtime.resolvedEffects.shatterDuration + 0.02)) { [weak self, weak burst] in
             guard let burst else { return }
             burst.removeFromSuperlayer()
             self?.burstLayers.removeAll { $0 === burst }
         }
+    }
+    func emitParticleBurst(_ trigger: String, at point: CGPoint? = nil) {
+        guard let host = sceneLayer, let spec = runtime.resolvedEffects.particles[trigger] else { return }
+        let origin = point ?? CGPoint(x: pet.frame.midX, y: pet.frame.midY)
+        particles.emitBurst(spec, position: origin, in: host, runtime: runtime, reducedMotion: reducedMotion)
+    }
+    func emitAttentionParticleBurst(_ trigger: String, workEnd: WorkEnd) {
+        if let button = buttons.first(where: { $0.renderedWorkEnd == workEnd && !$0.isHidden }) {
+            emitParticleBurst(trigger, at: CGPoint(x: button.presentationFrame.midX, y: button.presentationFrame.midY))
+        } else {
+            emitParticleBurst(trigger, at: CGPoint(x: pet.frame.midX, y: pet.frame.midY))
+        }
+    }
+    func syncAmbientParticles() {
+        guard let host = sceneLayer else { return }
+        let isWindowVisible = runtime.demo || window?.occlusionState.contains(.visible) == true
+        let fx = runtime.resolvedEffects
+        particles.syncAmbient(
+            key: "petHover",
+            spec: fx.particles["petHover"],
+            active: isWindowVisible && pet.appearanceHovered,
+            position: CGPoint(x: pet.frame.midX, y: pet.frame.midY),
+            span: CGSize(width: max(16, pet.frame.width * 0.6), height: max(16, pet.frame.height * 0.6)),
+            in: host,
+            runtime: runtime,
+            reducedMotion: reducedMotion
+        )
+        let hoveredBubble = buttons.first { !$0.isHidden && $0.appearanceHovered }
+        particles.syncAmbient(
+            key: "bubbleHover",
+            spec: fx.particles["bubbleHover"],
+            active: isWindowVisible && hoveredBubble != nil,
+            position: hoveredBubble.map { CGPoint(x: $0.presentationFrame.midX, y: $0.presentationFrame.midY) } ?? .zero,
+            span: CGSize(width: 26, height: 26),
+            in: host,
+            runtime: runtime,
+            reducedMotion: reducedMotion
+        )
+        let edgeActive = isWindowVisible && placement != .desktop && !presentation.isMoving
+        let edgeSpan: CGSize = (placement == .left || placement == .right)
+            ? CGSize(width: 6, height: max(24, runtime.petSize * 0.9))
+            : CGSize(width: max(24, runtime.petSize * 0.9), height: 6)
+        particles.syncAmbient(
+            key: "edgeAmbient",
+            spec: fx.particles["edgeAmbient"],
+            active: edgeActive,
+            position: CGPoint(x: pet.frame.midX, y: pet.frame.midY),
+            span: edgeSpan,
+            in: host,
+            runtime: runtime,
+            reducedMotion: reducedMotion
+        )
     }
     func spaceFeedback() {
         trace("workspace")
@@ -352,9 +471,12 @@ import CharPlatform
         if let selected { trace("display-commit target=\(selected)") }
         return selected
     }
-    func returnFeedback() { appearanceFeedback("return") }
+    func returnFeedback() {
+        emitParticleBurst("returnHome")
+        appearanceFeedback("return")
+    }
     func appearanceFeedback(_ clip: String) {
-        let duration = runtime.appearanceFeatures?.loopingClips?.contains(clip) == true ? nil : runtime.customPetClipDuration(clip: clip) ?? 0.65
+        let duration = runtime.resolvedAppearance.pet.loopingClips.contains(clip) ? nil : runtime.customPetClipDuration(clip: clip) ?? 0.65
         presentation.feedback(clip, duration: duration, at: ProcessInfo.processInfo.systemUptime)
         updatePresentation(); ensureClock()
     }
@@ -389,11 +511,63 @@ import CharPlatform
         updateDesktopClip()
     }
     private func ensureClock() {
+        idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
         guard clock == nil else { return }
         clock = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.animate() }
         }
         if let clock { RunLoop.main.add(clock, forMode: .common); RunLoop.main.add(clock, forMode: .eventTracking) }
+    }
+    private func reconcileLowRateIdleClock() {
+        guard clock == nil, window?.isVisible == true, !reducedMotion else {
+            idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+            return
+        }
+        let desiredInterval: TimeInterval? = {
+            if let idleClip = runtime.appearancePose(for: placement)?.clips["idle"], idleClip.totalFrameCount > 1 {
+                let fps = min(24, max(1, idleClip.fps))
+                return 1.0 / fps
+            }
+            return nil
+        }()
+        guard let desiredInterval else {
+            idleFrameTimer?.invalidate(); idleFrameTimer = nil; idleFrameInterval = 0
+            return
+        }
+        guard idleFrameTimer == nil || abs(idleFrameInterval - desiredInterval) > 0.005 else { return }
+        idleFrameTimer?.invalidate()
+        idleFrameInterval = desiredInterval
+        let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.clock == nil, self.window?.isVisible == true, !self.reducedMotion else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.pet.elapsed = now - self.epoch
+                if self.pet.clip == "idle" { self.pet.clipElapsed = self.pet.elapsed }
+                self.pet.refreshPetArtwork()
+            }
+        }
+        timer.tolerance = min(0.05, desiredInterval * 0.25)
+        RunLoop.main.add(timer, forMode: .common)
+        idleFrameTimer = timer
+    }
+    private func reconcileGrowthClock() {
+        guard !growthDates.isEmpty, Date() <= growthUntil else {
+            growthTimer?.invalidate(); growthTimer = nil
+            return
+        }
+        guard growthTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateBubbleGrowth()
+                if self.growthDates.isEmpty || (!self.growthNeedsFinalSample && Date() > self.growthUntil) {
+                    self.growthTimer?.invalidate(); self.growthTimer = nil
+                }
+            }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        growthTimer = timer
     }
     private func animate() {
         guard window?.isVisible == true else { lastAnimationTime = nil; return }
@@ -410,15 +584,19 @@ import CharPlatform
         else if pet.clip == "idle" { pet.clipElapsed = pet.elapsed }
         updateDesktopClip()
         updateBubbleGrowth()
+        var pointerNearPanel = performancePointer != nil || performanceFrame != nil
+        var anyHoverAnimating = false
         // AppKit hitTest alone does not forward events through a transparent NSWindow.
         if let window {
             let local = performancePointer?(now) ?? convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+            if bounds.insetBy(dx: -36, dy: -36).contains(local) { pointerNearPanel = true }
             // Presentation layers (breathing, growth, feedback, orbit) can move
             // beneath a stationary pointer. Keep the lightweight input path live.
             let desired = hitTest(local) == nil
             if window.ignoresMouseEvents != desired {
                 window.ignoresMouseEvents = desired
             }
+            if !desired { pointerNearPanel = true }
             var nearest: GraphicButton?
             var distance: CGFloat = 90
             for button in buttons where !button.isHidden {
@@ -432,26 +610,46 @@ import CharPlatform
                 let oldHover = button.hover
                 button.hover += (target - button.hover) * hoverResponse
                 if abs(button.hover - oldHover) > 0.002 { button.updateHoverRim() }
+                if button.hover > 0.002 || button.appearanceHovered { anyHoverAnimating = true }
             }
             if pet.appearanceHovered != pet.containsSurfacePoint(local) {
                 pet.appearanceHovered = pet.containsSurfacePoint(local)
                 runtime.appearanceEvent(pet.appearanceHovered ? "hoverEnter":"hoverLeave",state: "pet")
             }
-            let target = nearest == nil && runtime.appearancePose?.tracking == nil ? NSPoint.zero : NSPoint(x: (local.x - pet.frame.midX) / 80, y: (local.y - pet.frame.midY) / 80)
+            if pet.appearanceHovered { anyHoverAnimating = true }
+            let target = (nearest == nil && (runtime.appearancePose?.tracking == nil || !pointerNearPanel)) ? NSPoint.zero : NSPoint(x: (local.x - pet.frame.midX) / 80, y: (local.y - pet.frame.midY) / 80)
             let x = max(-1, min(1, target.x)), y = max(-1, min(1, target.y))
             pet.gaze.x += (x - pet.gaze.x) * gazeResponse
             pet.gaze.y += (y - pet.gaze.y) * gazeResponse
             pet.gazeIsMoving = abs(x - pet.gaze.x) > 0.002 || abs(y - pet.gaze.y) > 0.002
+            if !pet.gazeIsMoving && x == 0 && y == 0 {
+                pet.gaze = .zero
+            }
         }
         pet.refreshPetArtwork()
-        if lastReduced != reduce { configureIdle() }
+        let hostIdle = runtime.resolvedEffects.hostIdleMotion
+        if lastReduced != reduce || lastHostIdleMotion != hostIdle { configureIdle() }
+        syncAmbientParticles()
         applySharedTransform()
         lastReduced = reduce
-        // Keep the single lightweight clock for pointer passthrough; Reduce Motion freezes drawing.
+        lastHostIdleMotion = hostIdle
+        if !runtime.demo && !pointerNearPanel && !presentation.needsSampling && now >= orbitUntil && !pet.gazeIsMoving && !anyHoverAnimating && !pet.isDragging {
+            for button in buttons where button.hover != 0 {
+                button.hover = 0
+                button.updateHoverRim()
+            }
+            if let window, !window.ignoresMouseEvents {
+                window.ignoresMouseEvents = true
+            }
+            clock?.invalidate(); clock = nil
+            lastAnimationTime = nil
+            reconcileLowRateIdleClock()
+        }
     }
     private func configureIdle() {
-        for button in [pet] + buttons { button.configureIdle(reduced: reducedMotion) }
-        if reducedMotion { sceneLayer?.removeAnimation(forKey: "scene-idle"); return }
+        let hostIdle = runtime.resolvedEffects.hostIdleMotion
+        for button in [pet] + buttons { button.configureIdle(reduced: reducedMotion, hostIdleMotion: hostIdle) }
+        if reducedMotion || !hostIdle { sceneLayer?.removeAnimation(forKey: "scene-idle"); return }
         guard sceneLayer?.animation(forKey: "scene-idle") == nil else { return }
         let bob = CAKeyframeAnimation(keyPath: "transform.translation.y")
         bob.values = [0, 2, 0, -1, 0]; bob.isAdditive = true
@@ -494,7 +692,7 @@ import CharPlatform
         guard let window, let screen = window.screen else { return }
         let area = screen.visibleFrame
         let next = DesktopGeometry(area: area, window: window.frame, bounds: bounds, pet: pet.frame,
-            placement: placement, generation: runtime.appearanceGeneration, opacity: visualOpacity)
+            placement: placement, generation: runtime.appearanceGeneration, styleRevision: runtime.appearanceStyleRevision, opacity: visualOpacity)
         guard desktopGeometry != next else { return }
         desktopGeometry = next
         PerformanceWork.count("geometry_checks")
@@ -508,32 +706,42 @@ import CharPlatform
         case .bottom: center.y = area.minY-window.frame.minY
         case .desktop: break
         }
-        edgeBoundary.update(style:placement == .desktop ? nil : runtime.appearanceFeatures?.edgeBoundary,
+        edgeBoundary.update(style:placement == .desktop ? nil : runtime.resolvedEffects.edgeBoundary,
                             petSize:runtime.petSize,center:center,vertical:placement == .left || placement == .right,
                             opacity:Float(visualOpacity))
+        syncAmbientParticles()
     }
     private func updateBubbleGrowth(force: Bool = false) {
         let now = Date()
         guard force || now <= growthUntil || growthNeedsFinalSample else { return }
         growthNeedsFinalSample = now < growthUntil
         PerformanceWork.count("growth_checks")
+        let agingStyle = runtime.resolvedBubbles.aging
         for button in buttons {
             guard case let .bubble(end) = button.kind else { continue }
-            let scale = button.miniature ? 1 : growthDates[end].map { AttentionFeedback.scale(age: now.timeIntervalSince($0)) } ?? 1
+            let scale = button.miniature ? 1 : growthDates[end].map { AttentionFeedback.scale(age: now.timeIntervalSince($0), style: agingStyle) } ?? 1
             _ = button.setAgeScale(scale)
         }
     }
     private func updateOverflowArtwork() {
         guard !overflow.isHidden else { return }
         let count = max(0, runtime.snapshot.bubbles.count - (capacity - 1))
-        if overflowCount == count, overflowArtwork != nil { return }
+        let revision = runtime.appearanceStyleRevision
+        if overflowCount == count, overflowStyleRevision == revision, overflowArtwork != nil { return }
         overflowCount = count
+        overflowStyleRevision = revision
+        let bubbles = runtime.resolvedBubbles
         overflowArtwork = BubbleDrawing.raster(size: overflow.frame.size) {
             let rect = NSRect(origin: .zero, size: overflow.frame.size)
-            BubbleDrawing.shell(in: rect, tint: .systemBlue)
+            if let custom = runtime.appearanceAsset(bubbles.overflowShell ?? bubbles.shell, maxPixels: 88) {
+                custom.draw(in: rect)
+            } else {
+                BubbleDrawing.shell(in: rect, tint: .systemBlue)
+            }
+            let font = bubbles.fontName.flatMap { NSFont(name: $0, size: 9) } ?? NSFont.systemFont(ofSize: 9, weight: .bold)
             let style = NSMutableParagraphStyle(); style.alignment = .center
             "+\(count)".draw(in: NSRect(x: rect.midX - 11, y: rect.midY - 3, width: 22, height: 12),
-                            withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .bold),
+                            withAttributes: [.font: font,
                                              .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
         }
         overflow.contents = overflowArtwork?.cgImage(forProposedRect: nil, context: nil, hints: nil)
@@ -609,6 +817,7 @@ import CharPlatform
     unowned let runtime: CompanionRuntime
     private struct ArtworkKey: Equatable {
         let workEnd: WorkEnd
+        let visualStyle: BubbleVisualStyle
         let cli: Bool
         let icon: ObjectIdentifier?
         let miniature: Bool
@@ -641,16 +850,21 @@ import CharPlatform
     func refreshArtwork() {
         guard case let .bubble(end) = kind else { return }
         let bubble = runtime.snapshot.bubbles.first { $0.workEnd == end }
-        let next = ArtworkKey(workEnd: end, cli: isCLI(end),
+        let visualStyle = runtime.bubbleVisualStyle(for: end)
+        let next = ArtworkKey(workEnd: end, visualStyle: visualStyle, cli: isCLI(end),
                               icon: runtime.agentIcon(for: end).map(ObjectIdentifier.init), miniature: miniature, size: bounds.size)
-        let styleRevision = runtime.selectedSkinID+"/"+runtime.selectedThemeID
+        let styleRevision = runtime.appearanceStyleRevision + "/" + visualStyle.rawValue
         let shellChanged = next != artworkKey || bubbleStyleRevision != styleRevision
         bubbleStyleRevision = styleRevision
         if shellChanged {
             artworkKey = next
-            artwork = BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) { drawBubbleContent(end) }
+            let base = BubbleDrawing.raster(size: NSSize(width: 44, height: 44)) { drawBubbleContent(end) }
+            artwork = visualStyle == .pixel ? PixelBubbleArtwork.pixelate(base) : base
             ownedShellImage = artwork?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             textureLayer.contents = ownedShellImage
+            let filter: CALayerContentsFilter = visualStyle == .pixel ? .nearest : .linear
+            textureLayer.minificationFilter = filter
+            textureLayer.magnificationFilter = filter
         }
         let nextStatus = miniature ? nil : bubble.map(StatusKey.init)
         if shellChanged || nextStatus != statusKey {
@@ -703,7 +917,8 @@ import CharPlatform
         burst.bounds = presented.bounds; burst.position = presented.position
         burst.anchorPoint = presented.anchorPoint; burst.transform = presented.transform
         burst.opacity = presented.opacity
-        let divisions = reducedMotion ? 1 : runtime.bubbleStyle?.shatterDivisions ?? 3
+        let fx = runtime.resolvedEffects
+        let divisions = reducedMotion ? 1 : fx.shatterDivisions
         for row in 0..<divisions {
             for column in 0..<divisions {
                 let width = texture.bounds.width / CGFloat(divisions)
@@ -729,7 +944,7 @@ import CharPlatform
                     let x = CGFloat(column)-CGFloat(divisions-1)/2, y = CGFloat(row)-CGFloat(divisions-1)/2
                     let travel = CABasicAnimation(keyPath: "position")
                     travel.fromValue = NSValue(point: center)
-                    travel.toValue = NSValue(point: CGPoint(x: center.x + x*CGFloat(runtime.bubbleStyle?.shatterTravel ?? 17), y: center.y + y*CGFloat(runtime.bubbleStyle?.shatterTravel ?? 17) - 8))
+                    travel.toValue = NSValue(point: CGPoint(x: center.x + x*CGFloat(fx.shatterTravel), y: center.y + y*CGFloat(fx.shatterTravel) - 8))
                     travel.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
                     let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
                     rotation.fromValue = 0; rotation.toValue = Double(column-row)*0.38
@@ -738,7 +953,7 @@ import CharPlatform
                     animations += [travel, rotation, scale]
                 }
                 let group = CAAnimationGroup(); group.animations = animations
-                group.duration = reducedMotion ? 0.14 : runtime.bubbleStyle?.shatterDuration ?? 0.4
+                group.duration = reducedMotion ? 0.14 : fx.shatterDuration
                 group.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 fragment.add(group, forKey: "dismissal")
             }
@@ -758,28 +973,32 @@ import CharPlatform
     private var rimBounds = NSRect.zero
     private var hoverStyleRevision = ""
     func updateHoverRim() {
-        guard case .bubble = kind else { return }
+        guard case let .bubble(end) = kind else { return }
+        let visualStyle = runtime.bubbleVisualStyle(for: end)
+        let fx = runtime.resolvedEffects
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let revision = runtime.selectedSkinID+"/"+runtime.selectedThemeID
-        if revision != hoverStyleRevision { hoverPulseLayer.removeAnimation(forKey: "hover-pulse"); hoverStyleRevision = revision }
-        if rimBounds != textureLayer.bounds {
+        let revision = runtime.appearanceStyleRevision + "/" + visualStyle.rawValue
+        let styleChanged = revision != hoverStyleRevision
+        if styleChanged { hoverPulseLayer.removeAnimation(forKey: "hover-pulse"); hoverStyleRevision = revision }
+        if styleChanged || rimBounds != textureLayer.bounds {
             rimBounds = textureLayer.bounds
             hoverHalo.frame = rimBounds
             for (rim, inset) in [(hoverRim, CGFloat(2)), (hoverInnerLight, CGFloat(3.5)), (hoverOuterLight, CGFloat(0.5))] {
                 rim.frame = rimBounds
                 rim.path = CGPath(ellipseIn: rimBounds.insetBy(dx: inset, dy: inset), transform: nil)
+                rim.lineCap = .round; rim.lineJoin = .round
                 rim.shadowPath = rim.path?.copy(strokingWithWidth: rim.lineWidth, lineCap: .round, lineJoin: .round, miterLimit: 1)
             }
         }
-        hoverRim.strokeColor = runtime.appearanceColor(runtime.bubbleStyle?.hoverColor,fallback: NSColor(calibratedWhite: 0.46,alpha: 0.88)).cgColor
-        let glow = runtime.bubbleStyle?.hoverGlow ?? 0.16
+        hoverRim.strokeColor = runtime.appearanceColor(fx.hoverColor,fallback: NSColor(calibratedWhite: 0.46,alpha: 0.88)).cgColor
+        let glow = fx.hoverGlow
         for light in [hoverInnerLight,hoverOuterLight] { light.strokeColor = NSColor.white.withAlphaComponent(glow).cgColor; light.shadowOpacity = Float(glow) }
         hoverHalo.opacity = Float(hover)
-        hoverLayer.setAffineTransform(CGAffineTransform(translationX: 0, y: hover * 3).scaledBy(x: 1 + hover * CGFloat(runtime.bubbleStyle?.hoverAmplitude ?? 0.09), y: 1 + hover * CGFloat(runtime.bubbleStyle?.hoverAmplitude ?? 0.09)))
+        hoverLayer.setAffineTransform(CGAffineTransform(translationX: 0, y: hover * 3).scaledBy(x: 1 + hover * CGFloat(fx.hoverAmplitude), y: 1 + hover * CGFloat(fx.hoverAmplitude)))
         if hover > 0.10 && !reducedMotion && !isHidden {
             if hoverPulseLayer.animation(forKey: "hover-pulse") == nil {
                 let x = CAKeyframeAnimation(keyPath: "transform.scale.x")
-                let amplitude = runtime.bubbleStyle?.hoverAmplitude ?? 0.075
+                let amplitude = fx.hoverAmplitude
                 x.values = [1, 1+amplitude, 1-amplitude*0.47, 1]
                 let y = CAKeyframeAnimation(keyPath: "transform.scale.y")
                 y.values = [1,1/(1+amplitude),1/(1-amplitude*0.47),1]
@@ -787,11 +1006,11 @@ import CharPlatform
                 lift.values = [0, 2.5, -1.5, 0]
                 for animation in [x, y, lift] {
                     animation.keyTimes = [0, 0.35, 0.70, 1]
-                    animation.duration = runtime.bubbleStyle?.hoverDuration ?? 1.6
+                    animation.duration = fx.hoverDuration
                     animation.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 3)
                 }
                 let pulse = CAAnimationGroup(); pulse.animations = [x, y, lift]
-                pulse.duration = runtime.bubbleStyle?.hoverDuration ?? 1.6; pulse.repeatCount = .infinity
+                pulse.duration = fx.hoverDuration; pulse.repeatCount = .infinity
                 hoverPulseLayer.add(pulse, forKey: "hover-pulse")
             }
         } else { hoverPulseLayer.removeAnimation(forKey: "hover-pulse") }
@@ -809,7 +1028,7 @@ import CharPlatform
     var clipElapsed: TimeInterval = 0
     func containsInteractivePoint(_ point: NSPoint) -> Bool {
         if case .pet = kind {
-            guard let regions = runtime.appearanceFeatures?.hitRegions else { return bounds.contains(point) }
+            guard let regions = runtime.resolvedAppearance(for: placement).pet.hitRegions else { return bounds.contains(point) }
             // Hit regions use the drawn canvas and the same anchor/orientation as the artwork.
             let a = NSPoint(x: bounds.midX,y: bounds.midY), g = runtime.authoredGaze(NSPoint(x: point.x-a.x,y: point.y-a.y),placement: placement)
             let size = runtime.customPetSize, anchor = runtime.customPetAnchor(for: placement)
@@ -880,6 +1099,7 @@ import CharPlatform
         guard isEnabled else { return }
         switch kind {
         case .pet:
+            (superview as? CompanionSurface)?.emitParticleBurst("petClick")
             if runtime.snapshot.hold == nil { (superview as? CompanionSurface)?.pressFeedback() }
             if !runtime.appearanceClick() { runtime.petClicked() }
         case let .bubble(end): runtime.appearanceBubbleClick(end)
@@ -930,12 +1150,35 @@ import CharPlatform
     override func rightMouseDown(with event: NSEvent) {
         if case let .bubble(end) = kind { runtime.ignore(end); return }
         let menu = NSMenu()
-        for (title, selector) in [(runtime.localized("回城 (Ctrl+B)", "Return (Ctrl+B)"), #selector(homeAction)), (runtime.localized("设置…", "Settings…"), #selector(settingsAction)),
-                                  (runtime.settings.soundEnabled ? runtime.localized("静音", "Mute") : runtime.localized("取消静音", "Unmute"), #selector(muteAction)),
-                                  (runtime.localized("结束回城", "End return"), #selector(endAction)), (runtime.localized("退出 Char", "Quit Char"), #selector(quitAction))] {
+        let pinTitle = runtime.isHoldPinned
+            ? runtime.localized("解除钉住起点", "Unpin return origin")
+            : runtime.localized("钉住当前起点", "Pin return origin")
+        for (title, selector) in [
+            (runtime.localized("快速指挥环 (Ctrl+Shift+B)", "Quick Command (Ctrl+Shift+B)"), #selector(quickCommandAction)),
+            (runtime.localized("回城 (Ctrl+B)", "Return (Ctrl+B)"), #selector(homeAction)),
+            (pinTitle, #selector(pinOriginAction)),
+            (runtime.localized("设置…", "Settings…"), #selector(settingsAction)),
+            (runtime.settings.soundEnabled ? runtime.localized("静音", "Mute") : runtime.localized("取消静音", "Unmute"), #selector(muteAction)),
+            (runtime.localized("结束回城", "End return"), #selector(endAction)),
+            (runtime.localized("退出 Char", "Quit Char"), #selector(quitAction))
+        ] {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self
             if selector == #selector(endAction) || selector == #selector(homeAction) { item.isEnabled = runtime.snapshot.hold != nil }
             menu.addItem(item)
+        }
+        if !runtime.presets.isEmpty {
+            menu.addItem(.separator())
+            let presetMenu = NSMenu()
+            for preset in runtime.presets {
+                let item = NSMenuItem(title: preset.name, action: #selector(applyPresetMenuItem(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = preset.id
+                item.state = runtime.activePresetID == preset.id ? .on : .off
+                presetMenu.addItem(item)
+            }
+            let rootItem = NSMenuItem(title: runtime.localized("外观预设", "Appearance Presets"), action: nil, keyEquivalent: "")
+            rootItem.submenu = presetMenu
+            menu.addItem(rootItem)
         }
         if let surface = superview as? CompanionSurface {
             menu.addItem(.separator())
@@ -955,11 +1198,16 @@ import CharPlatform
         if case let .bubble(end) = kind { runtime.ignore(end); return true }
         return false
     }
+    @objc private func quickCommandAction() { runtime.toggleQuickCommand() }
+    @objc private func pinOriginAction() { runtime.togglePinOrigin() }
     @objc private func homeAction() { runtime.returnHome() }
     @objc private func settingsAction() { runtime.showSettings() }
     @objc private func muteAction() { runtime.toggleMute() }
     @objc private func endAction() { runtime.endHold() }
     @objc private func quitAction() { NSApp.terminate(nil) }
+    @objc private func applyPresetMenuItem(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { runtime.applyPreset(id) }
+    }
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { if case .pet = kind { refreshPetArtwork() } else { refreshArtwork() } }
@@ -1011,7 +1259,7 @@ import CharPlatform
             y: bounds.minY+(point.y-frame.minY)/frame.height*bounds.height))
     }
     @discardableResult func setAgeScale(_ value: Double) -> Bool {
-        let scale = CGFloat((min(1.5, max(1, value))*1000).rounded(.down)/1000)
+        let scale = CGFloat((min(2.0, max(1, value))*1000).rounded(.down)/1000)
         guard scale != ageScale else { return false }
         ageScale = scale
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -1082,13 +1330,14 @@ import CharPlatform
                 if t < 0.7 { return 0 }
                 return target*(t-0.7)/0.3
             }
+            let orbitSeconds = runtime.resolvedEffects.orbitDuration
             grow.calculationMode = .linear; fade.calculationMode = .linear
-            for animation in [path, grow, fade] { animation.duration = runtime.bubbleStyle?.orbitDuration ?? 0.24; animation.timingFunction = CAMediaTimingFunction(name: .linear) }
-            let group = CAAnimationGroup(); group.animations = [path, grow, fade]; group.duration = runtime.bubbleStyle?.orbitDuration ?? 0.24
+            for animation in [path, grow, fade] { animation.duration = orbitSeconds; animation.timingFunction = CAMediaTimingFunction(name: .linear) }
+            let group = CAAnimationGroup(); group.animations = [path, grow, fade]; group.duration = orbitSeconds
             group.timingFunction = CAMediaTimingFunction(name: .linear)
             graphicLayer.add(group, forKey: "orbit")
             if !visible {
-                DispatchQueue.main.asyncAfter(deadline: .now()+(runtime.bubbleStyle?.orbitDuration ?? 0.24)) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now()+orbitSeconds) { [weak self] in
                     guard let self, self.presentationGeneration == generation else { return }
                     self.graphicLayer.isHidden = true
                 }
@@ -1103,7 +1352,7 @@ import CharPlatform
         let pose = runtime.appearancePose(for: placement)
         let animation = pose?.clips[imageClip]
         let index = runtime.trackingFrameIndex(clip: imageClip, elapsed: feedbackElapsed ?? clipElapsed, placement: placement)
-        let frame = animation.flatMap { $0.frames.isEmpty ? nil : $0.frames[index] }
+        let frame = animation?.frameDescriptor(at: index)
         let configuration = PetArtworkConfiguration(generation: runtime.appearanceGeneration,
             width: bounds.width, height: bounds.height, placement: placement.rawValue)
         let textureFrame = bounds.insetBy(dx: -bounds.width, dy: -bounds.width)
@@ -1174,9 +1423,9 @@ import CharPlatform
         petContentLayer.frame = composite.layerFrame(in: textureLayer.bounds)
         petContentLayer.contents = composite.image
     }
-    func configureIdle(reduced: Bool) {
+    func configureIdle(reduced: Bool, hostIdleMotion: Bool = true) {
         reducedMotion = reduced; updateHoverRim()
-        if reduced { textureLayer.removeAnimation(forKey: "idle"); return }
+        if reduced || !hostIdleMotion { textureLayer.removeAnimation(forKey: "idle"); return }
         guard textureLayer.animation(forKey: "idle") == nil else { return }
         let rotate = CAKeyframeAnimation(keyPath: "transform.rotation.z")
         rotate.values = [0, 0.035, 0, -0.025, 0]
@@ -1253,6 +1502,7 @@ import CharPlatform
                     : NSWorkspace.shared.urlForApplication(withBundleIdentifier: anchor.bundleIdentifier).flatMap { DecodedImageCache.thumbnail(NSWorkspace.shared.icon(forFile:$0.path),maxPixels:64) }
             }
             sourceIcon?.draw(in: NSRect(x: 54, y: 11, width: 17, height: 17))
+            if runtime.isHoldPinned { symbol("pin.fill", in: NSRect(x: 5, y: 24, width: 14, height: 14), color: .systemBlue) }
             if anchor.accuracy == .application { symbol(NavigationPresentation.applicationSymbol, in: NSRect(x: 5, y: 8, width: 16, height: 16), color: .systemOrange) }
             NSGraphicsContext.restoreGraphicsState()
         }
@@ -1268,7 +1518,8 @@ import CharPlatform
     }
     private func refreshPetMarkers(configuration: PetArtworkConfiguration) {
         let badge = runtime.sourceBadgeAnchor
-        let sourceKey = MarkerKey(configuration: configuration, bundle: badge?.bundleIdentifier, value: badge?.accuracy.rawValue)
+        let pinnedFlag = runtime.isHoldPinned ? "/pinned" : ""
+        let sourceKey = MarkerKey(configuration: configuration, bundle: badge?.bundleIdentifier, value: badge.map { $0.accuracy.rawValue + pinnedFlag })
         let feedback = runtime.snapshot.navigationFeedback
         let navigationKey = MarkerKey(configuration: configuration, bundle: nil, value: feedback?.rawValue)
         let opacity = Float(runtime.sourceBadgeOpacity)
@@ -1300,8 +1551,11 @@ import CharPlatform
                 sourceIcon = runtime.demo ? NSImage(systemSymbolName: "bubble.left.and.bubble.right.fill", accessibilityDescription: nil)
                     : NSWorkspace.shared.urlForApplication(withBundleIdentifier: badge.bundleIdentifier).flatMap { DecodedImageCache.thumbnail(NSWorkspace.shared.icon(forFile: $0.path), maxPixels: 64) }
                 render(sourceMarkers[1], rect: CGRect(x: 54, y: 11, width: 17, height: 17)) { sourceIcon?.draw(in: NSRect(x: 54, y: 11, width: 17, height: 17)) }
-                if badge.accuracy == .application {
-                    render(sourceMarkers[2], rect: CGRect(x: 5, y: 8, width: 16, height: 16)) { symbol(NavigationPresentation.applicationSymbol, in: NSRect(x: 5, y: 8, width: 16, height: 16), color: .systemOrange) }
+                if badge.accuracy == .application || runtime.isHoldPinned {
+                    render(sourceMarkers[2], rect: CGRect(x: 5, y: 8, width: 16, height: 30)) {
+                        if self.runtime.isHoldPinned { self.symbol("pin.fill", in: NSRect(x: 5, y: 22, width: 14, height: 14), color: .systemBlue) }
+                        if badge.accuracy == .application { self.symbol(NavigationPresentation.applicationSymbol, in: NSRect(x: 5, y: 8, width: 16, height: 16), color: .systemOrange) }
+                    }
                 } else { sourceMarkers[2].contents = nil }
             } else { sourceMarkers.forEach { $0.contents = nil }; sourceIcon = nil; sourceIconBundle = nil }
         }
@@ -1320,7 +1574,8 @@ import CharPlatform
     }
     private func drawBubbleContent(_ end: WorkEnd) {
         let bounds = NSRect(x: 0, y: 0, width: 44, height: 44)
-        if let shell = runtime.appearanceAsset(runtime.bubbleStyle?.shell) { shell.draw(in: bounds) }
+        let bubbles = runtime.resolvedBubbles
+        if let shell = runtime.appearanceAsset(bubbles.shell, maxPixels: 128) { shell.draw(in: bounds) }
         else { BubbleDrawing.shell(in: bounds,tint: .clear) }
         let iconRect = bounds.insetBy(dx: miniature ? 3 : 7, dy: miniature ? 3 : 7)
         if let icon = runtime.agentIcon(for: end) { icon.draw(in: iconRect) }
@@ -1330,17 +1585,18 @@ import CharPlatform
             let rect = NSRect(x: 0, y: bounds.height - size, width: size, height: size)
             NSColor(calibratedWhite: 0.09, alpha: 0.95).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
-            if let badge = runtime.appearanceAsset(runtime.bubbleStyle?.cliBadge) { badge.draw(in: rect) }
+            if let badge = runtime.appearanceAsset(bubbles.cliBadge, maxPixels: 64) { badge.draw(in: rect) }
             else { symbol("terminal", in: rect.insetBy(dx: 2,dy: 2),color: .white) }
         }
     }
     private func drawStatus(_ status: StatusKey) {
+        let bubbles = runtime.resolvedBubbles
         let fallback: NSColor = status.pending ? .systemGray : status.group == nil ? .systemMint
             : status.group == .issue ? .systemOrange : status.group == .interaction ? .systemBlue : .systemGreen
         let state = status.pending ? "pending" : status.group == nil ? "running" : status.group == .issue ? "issue" : status.group == .interaction ? "interaction":"ended"
-        let color = runtime.appearanceColor(runtime.bubbleStyle?.statusColors?[state],fallback: fallback)
-        let font = runtime.bubbleStyle?.fontName.flatMap { NSFont(name: $0, size: runtime.bubbleStyle?.fontSize ?? 10) }
-            ?? NSFont.monospacedDigitSystemFont(ofSize: runtime.bubbleStyle?.fontSize ?? 10, weight: .semibold)
+        let color = runtime.appearanceColor(bubbles.statusColors[state],fallback: fallback)
+        let font = bubbles.fontName.flatMap { NSFont(name: $0, size: bubbles.fontSize) }
+            ?? NSFont.monospacedDigitSystemFont(ofSize: bubbles.fontSize, weight: .semibold)
         AttentionArtwork.draw(group: status.group, pending: status.pending, count: status.count, past: status.past, color: color, font: font)
     }
 
@@ -1357,14 +1613,15 @@ import CharPlatform
         symbolImages[key]?.draw(in: rect)
     }
     private func number(_ value: Int, rect: NSRect, color: NSColor, size: CGFloat) {
+        let bubbles = runtime.resolvedBubbles
         let style = NSMutableParagraphStyle(); style.alignment = .center
-        String(value).draw(in: rect, withAttributes: [.font: runtime.bubbleStyle?.fontName.flatMap { NSFont(name: $0,size: runtime.bubbleStyle?.fontSize ?? size) } ?? NSFont.monospacedDigitSystemFont(ofSize: runtime.bubbleStyle?.fontSize ?? size,weight: .semibold), .foregroundColor: color, .paragraphStyle: style])
+        String(value).draw(in: rect, withAttributes: [.font: bubbles.fontName.flatMap { NSFont(name: $0,size: bubbles.fontSize) } ?? NSFont.monospacedDigitSystemFont(ofSize: bubbles.fontSize,weight: .semibold), .foregroundColor: color, .paragraphStyle: style])
     }
 }
 
 extension WorkEnd {
-    var title: String { switch self { case .claudeCode: return "Claude Code"; case .codexCLI: return "Codex CLI"; case .codexDesktop: return "Codex Desktop"; case .deepseekDesktop: return "DeepSeek Harness"; case .kimiCLI: return "Kimi Code CLI"; case .kimiDesktop: return "Kimi Code Desktop"; case .pi: return "pi"; default: return rawValue } }
-    var symbol: String { switch self { case .claudeCode: return "terminal.fill"; case .codexCLI: return "chevron.left.forwardslash.chevron.right"; case .codexDesktop: return "macwindow"; case .deepseekDesktop: return "bolt.horizontal.circle.fill"; case .kimiCLI: return "keyboard.fill"; case .kimiDesktop: return "square.grid.2x2.fill"; case .pi: return "circle.grid.2x2.fill"; default: return "app.fill" } }
+    var title: String { switch self { case .claudeCode: return "Claude Code"; case .codexCLI: return "Codex CLI"; case .codexDesktop: return "Codex Desktop"; case .deepseekDesktop: return "DeepSeek Harness"; case .kimiCLI: return "Kimi Code CLI"; case .kimiDesktop: return "Kimi Code Desktop"; case .pi: return "pi"; case .loungeCuckoo: return "Lounge"; default: return rawValue } }
+    var symbol: String { switch self { case .claudeCode: return "terminal.fill"; case .codexCLI: return "chevron.left.forwardslash.chevron.right"; case .codexDesktop: return "macwindow"; case .deepseekDesktop: return "bolt.horizontal.circle.fill"; case .kimiCLI: return "keyboard.fill"; case .kimiDesktop: return "square.grid.2x2.fill"; case .pi: return "circle.grid.2x2.fill"; case .loungeCuckoo: return "square.grid.3x3.square"; default: return "app.fill" } }
 }
 extension StopReason {
     var title: String { switch self { case .question: return "Question"; case .approval: return "Approval"; case .turnEnded: return "Turn ended"; case .failure: return "Failure"; case .rateLimit: return "Rate limit"; case .contextExhausted: return "Context exhausted"; case .unclassified: return "Unclassified stop" } }

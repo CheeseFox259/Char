@@ -11,8 +11,12 @@ public enum AdapterFailure: Error, CustomStringConvertible {
 public final class AdapterProcess: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Char.plugin.transport")
     private let process = Process()
-    private let input = Pipe(), output = Pipe()
+    private let input = Pipe(), output = Pipe(), errorOutput = Pipe()
     private var buffer = Data()
+    private var stderrBuffer = Data()
+    private var stderrDiscarding = false
+    private var stderrLines: [String] = []
+    private let homePath: String
     private var pending: [String: CheckedContinuation<[String: Any], Error>] = [:]
     private var events: [ObservationEvent] = []
     private var feedbackRequests: [InlineFeedbackRequest] = []
@@ -21,6 +25,7 @@ public final class AdapterProcess: @unchecked Sendable {
     private var ended = false
     private var terminalFailure: String?
     private var reader: DispatchSourceRead?
+    private var errorReader: DispatchSourceRead?
     // Rare overflow spills to a private temporary file so protocol replies can
     // keep flowing without unbounded decoded queues or discarded transitions.
     private var backlog: FileHandle?
@@ -38,6 +43,7 @@ public final class AdapterProcess: @unchecked Sendable {
         self.plugin = plugin
         self.backlogDirectory = backlogDirectory; self.backlogByteLimit = max(1, backlogByteLimit)
         self.onDataAvailable = onDataAvailable
+        self.homePath = environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
         let entry = packageURL.appendingPathComponent(descriptor.entrypoint).standardizedFileURL
         guard entry.path.hasPrefix(packageURL.standardizedFileURL.path + "/") else { throw AdapterFailure.unavailable("Invalid adapter entrypoint") }
         switch descriptor.runtime {
@@ -51,7 +57,7 @@ public final class AdapterProcess: @unchecked Sendable {
         process.currentDirectoryURL = packageURL
         process.environment = environment
         process.standardInput = input; process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errorOutput
         let reader = DispatchSource.makeReadSource(fileDescriptor: output.fileHandleForReading.fileDescriptor, queue: queue)
         self.reader = reader
         reader.setEventHandler { [weak self] in
@@ -61,9 +67,31 @@ public final class AdapterProcess: @unchecked Sendable {
                 self.receive(bytes)
             } catch { self.finish("Adapter output read failed") }
         }
+        let errorReader = DispatchSource.makeReadSource(fileDescriptor: errorOutput.fileHandleForReading.fileDescriptor, queue: queue)
+        self.errorReader = errorReader
+        errorReader.setEventHandler { [weak self] in
+            guard let self else { return }
+            let count = max(1, min(16384, Int(self.errorReader?.data ?? 0)))
+            let bytes = (try? self.errorOutput.fileHandleForReading.read(upToCount: count)) ?? Data()
+            if bytes.isEmpty {
+                self.flushDiagnosticRemainder()
+                self.errorReader?.cancel()
+                self.errorReader = nil
+            } else {
+                self.receiveStderr(bytes)
+            }
+        }
         // EOF, after all buffered stdout, ends the transport. Process exit must
         // not discard records that are still waiting behind backpressure.
-        do { try process.run(); reader.resume() } catch { reader.resume(); reader.cancel(); throw error }
+        do {
+            try process.run()
+            reader.resume()
+            errorReader.resume()
+        } catch {
+            reader.resume(); reader.cancel()
+            errorReader.resume(); errorReader.cancel()
+            throw error
+        }
     }
 
     public func request(_ method: String, params: [String: Any] = [:], timeout: TimeInterval = 3) async throws -> [String: Any] {
@@ -107,17 +135,73 @@ public final class AdapterProcess: @unchecked Sendable {
     } }
     public func stop() { queue.sync { finish("Adapter stopped"); events.removeAll(); feedbackRequests.removeAll(); buffer.removeAll(); clearBacklog() }; if process.isRunning { process.terminate() } }
     public var failureDetail: String? { queue.sync { terminalFailure } }
+    public func diagnosticLines() -> [String] { queue.sync { stderrLines } }
     public var processID: Int32 { process.processIdentifier }
     public var isRunning: Bool { process.isRunning }
-    deinit { reader?.cancel(); try? backlog?.close(); if let backlogURL { try? FileManager.default.removeItem(at: backlogURL) }; if process.isRunning { process.terminate() } }
+    deinit { reader?.cancel(); errorReader?.cancel(); try? backlog?.close(); if let backlogURL { try? FileManager.default.removeItem(at: backlogURL) }; if process.isRunning { process.terminate() } }
 
     private func finish(_ detail: String) {
         guard !ended else { return }; ended = true; terminalFailure = detail; buffer.removeAll()
         reader?.cancel()
         try? input.fileHandleForWriting.close()
+        flushDiagnosticRemainder()
         let requests = pending.values; pending.removeAll()
         for request in requests { request.resume(throwing: AdapterFailure.unavailable(detail)) }
         signalData()
+    }
+
+    public static let maximumDiagnosticLines = 32
+    public static let maximumDiagnosticLineLength = 240
+
+    private func receiveStderr(_ data: Data) {
+        var start = data.startIndex
+        while start < data.endIndex {
+            let newline = data[start...].firstIndex(of: 10)
+            let end = newline ?? data.endIndex
+            if !stderrDiscarding {
+                if stderrBuffer.count + (end - start) > 4096 {
+                    let keep = max(0, 4096 - stderrBuffer.count)
+                    if keep > 0 { stderrBuffer.append(contentsOf: data[start..<(start + keep)]) }
+                    stderrDiscarding = true
+                } else {
+                    stderrBuffer.append(contentsOf: data[start..<end])
+                }
+            }
+            if let newline {
+                appendDiagnosticLine(stderrBuffer)
+                stderrBuffer.removeAll(keepingCapacity: true)
+                stderrDiscarding = false
+                start = newline + 1
+            } else {
+                break
+            }
+        }
+    }
+
+    private func flushDiagnosticRemainder() {
+        guard !stderrBuffer.isEmpty else { return }
+        appendDiagnosticLine(stderrBuffer)
+        stderrBuffer.removeAll()
+        stderrDiscarding = false
+    }
+
+    private func appendDiagnosticLine(_ raw: Data) {
+        var text = String(decoding: raw, as: UTF8.self)
+            .replacingOccurrences(of: "\r", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if !homePath.isEmpty && homePath != "/" {
+            text = text.replacingOccurrences(of: homePath, with: "~")
+        }
+        text = String(text.unicodeScalars.filter { $0.value >= 32 || $0 == "\t" })
+        guard !text.isEmpty else { return }
+        if text.count > Self.maximumDiagnosticLineLength {
+            text = String(text.prefix(Self.maximumDiagnosticLineLength - 1)) + "…"
+        }
+        if stderrLines.count >= Self.maximumDiagnosticLines {
+            stderrLines.removeFirst(stderrLines.count - Self.maximumDiagnosticLines + 1)
+        }
+        stderrLines.append(text)
     }
     private func receive(_ data: Data) {
         guard !ended else { return }
@@ -251,7 +335,8 @@ public final class AdapterProcess: @unchecked Sendable {
         return ObservationEvent(key: SessionKey(workEnd: end, nativeID: id),
             target: sessionTarget,
             timestamp: time, state: state, isChild: raw["isChild"] as? Bool ?? false,
-            intervention: interactionNegotiated && plugin.adapter?.capabilities.contains(.intervention) == true && raw["intervention"] as? String == "userInput" ? .userInput : nil)
+            intervention: interactionNegotiated && plugin.adapter?.capabilities.contains(.intervention) == true && raw["intervention"] as? String == "userInput" ? .userInput : nil,
+            isLiveSnapshot: raw["liveSnapshot"] as? Bool ?? false)
     }
 
     private func decodeFeedback(_ raw: [String: Any]) -> InlineFeedbackRequest? {

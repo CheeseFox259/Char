@@ -52,15 +52,22 @@ public struct SessionTarget: Hashable, Codable, Sendable {
     public var projectPath: String?
     public var terminalSessionUUID: String?
     public var terminalIdentityObserved: Bool?
+    public var loungeSessionID: String?
+    public var loungeNoticeID: String?
+    public var loungeHarness: String?
 
     public init(bundleIdentifier: String, tmuxPaneID: String? = nil, processID: Int32? = nil, sourcePath: String? = nil,
-                sessionName: String? = nil, projectPath: String? = nil, terminalSessionUUID: String? = nil) {
+                sessionName: String? = nil, projectPath: String? = nil, terminalSessionUUID: String? = nil,
+                loungeSessionID: String? = nil, loungeNoticeID: String? = nil, loungeHarness: String? = nil) {
         self.bundleIdentifier = bundleIdentifier
         self.tmuxPaneID = tmuxPaneID
         self.processID = processID
         self.sourcePath = sourcePath
         self.sessionName = sessionName; self.projectPath = projectPath
         self.terminalSessionUUID = terminalSessionUUID
+        self.loungeSessionID = loungeSessionID
+        self.loungeNoticeID = loungeNoticeID
+        self.loungeHarness = loungeHarness
     }
 }
 
@@ -77,14 +84,51 @@ public struct ObservationEvent: Equatable, Codable, Sendable {
     public var state: SessionState
     public var isChild: Bool
     public var intervention: NativeIntervention?
+    public var isLiveSnapshot: Bool
 
-    public init(key: SessionKey, target: SessionTarget, timestamp: Date, state: SessionState, isChild: Bool = false, intervention: NativeIntervention? = nil) {
+    public init(key: SessionKey, target: SessionTarget, timestamp: Date, state: SessionState, isChild: Bool = false, intervention: NativeIntervention? = nil, isLiveSnapshot: Bool = false) {
         self.key = key
         self.target = target
         self.timestamp = timestamp
         self.state = state
         self.isChild = isChild
         self.intervention = intervention
+        self.isLiveSnapshot = isLiveSnapshot
+    }
+
+    public static func isLiveSyncable(_ state: SessionState) -> Bool {
+        switch state {
+        case .running, .stopped(.question), .stopped(.approval): return true
+        default: return false
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, target, timestamp, state, isChild, intervention, isLiveSnapshot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(SessionKey.self, forKey: .key)
+        target = try c.decode(SessionTarget.self, forKey: .target)
+        timestamp = try c.decode(Date.self, forKey: .timestamp)
+        state = try c.decode(SessionState.self, forKey: .state)
+        isChild = try c.decode(Bool.self, forKey: .isChild)
+        intervention = try c.decodeIfPresent(NativeIntervention.self, forKey: .intervention)
+        isLiveSnapshot = try c.decodeIfPresent(Bool.self, forKey: .isLiveSnapshot) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key)
+        try c.encode(target, forKey: .target)
+        try c.encode(timestamp, forKey: .timestamp)
+        try c.encode(state, forKey: .state)
+        try c.encode(isChild, forKey: .isChild)
+        try c.encodeIfPresent(intervention, forKey: .intervention)
+        if isLiveSnapshot {
+            try c.encode(true, forKey: .isLiveSnapshot)
+        }
     }
 }
 

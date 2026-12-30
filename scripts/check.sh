@@ -11,6 +11,22 @@ python3 integrations/pi/adapter.test.py
 python3 integrations/codex-desktop-feedback/build-packages.py
 swift run char-package-check integration integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration
 python3 -m unittest discover -s integrations/codex-desktop-feedback/tests
+python3 integrations/claude/build-packages.py
+swift run char-package-check integration integrations/claude/packages/claude-code.charintegration
+python3 -m unittest discover -s integrations/claude/tests
+python3 integrations/codex/build-packages.py
+swift run char-package-check integration integrations/codex/packages/codex-cli.charintegration
+python3 -m unittest discover -s integrations/codex/tests
+python3 integrations/deepseek/build-packages.py
+swift run char-package-check integration integrations/deepseek/packages/deepseek-desktop.charintegration
+python3 -m unittest discover -s integrations/deepseek/tests
+python3 integrations/kimi/build-packages.py
+swift run char-package-check integration integrations/kimi/packages/kimi-desktop.charintegration
+swift run char-package-check integration integrations/kimi/packages/kimi-cli.charintegration
+python3 -m unittest discover -s integrations/kimi/tests
+python3 integrations/antigravity/build-packages.py
+swift run char-package-check integration integrations/antigravity/packages/antigravity-cli.charintegration
+python3 -m unittest discover -s integrations/antigravity/tests
 swift run char-plugin-checks
 swift run char-core-checks
 swift run char-observation-checks

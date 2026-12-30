@@ -40,8 +40,10 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
           case 'feedback.check': result={requestID:p.requestID,revision:p.revision,valid:true}; break;
           case 'inspect': result={status:'ready'}; break;
           case 'start':
+            console.error('diag-home: ' + process.env.HOME + '/private/config');
+            for(let d=0; d<40; d++) console.error('diag-line-' + d + '-' + 'x'.repeat(260));
             for(const [workEnd,isChild] of [[process.env.CHAR_WORK_END,false],['other.client',false],[process.env.CHAR_WORK_END,true]])
-              console.log(JSON.stringify({version:1,event:{workEnd,nativeID:isChild?'child':'root',timestamp:new Date().toISOString(),state:'stopped',reason:'question',isChild,target:{bundleIdentifier:'spoofed.app',terminalSessionUUID:'c7598b11de4d4560877a5e3881619aaa',terminalIdentityObserved:true}}}));
+              console.log(JSON.stringify({version:1,event:{workEnd,nativeID:isChild?'child':'root',timestamp:new Date().toISOString(),state:'stopped',reason:'question',isChild,liveSnapshot:config.liveSnapshot==='true',target:{bundleIdentifier:'spoofed.app',terminalSessionUUID:'c7598b11de4d4560877a5e3881619aaa',terminalIdentityObserved:true}}}));
             break;
           case 'capture': result={token:'opaque',processID:p.processID}; break;
           case 'check': result={valid:true,active}; break;
@@ -71,6 +73,17 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
         try check(host.health[entry.id]?.status == .ready, "handshake/inspect")
         _ = try await host.request(entry.id, method: "inspect")
         let events = host.drainEvents()
+        for _ in 0..<20 {
+            if (host.diagnostics[entry.id]?.count ?? 0) == AdapterProcess.maximumDiagnosticLines { break }
+            try await Task.sleep(nanoseconds: 15_000_000)
+            _ = host.drainEvents()
+        }
+        let diag = host.diagnostics[entry.id] ?? []
+        try check(diag.count == AdapterProcess.maximumDiagnosticLines, "stderr diagnostics must cap at 32 lines (got \(diag.count))")
+        try check(diag.allSatisfy { $0.count <= AdapterProcess.maximumDiagnosticLineLength && !$0.contains(root.path) },
+                  "stderr diagnostics exceeded line length or leaked HOME path")
+        host.clearDiagnostics(for: entry.id)
+        try check(host.diagnostics[entry.id] == nil, "clearDiagnostics did not purge plugin diagnostics")
         try check(wakeCount > 0, "pushed events must wake the host without a polling timer")
         try check(host.monitoringStartedAt[end].map { began in events.allSatisfy { $0.timestamp >= began.addingTimeInterval(-0.001) } } == true, "monitor start is bound to the live provider before its first snapshot")
         try check(events.count == 2 && events.allSatisfy { $0.key.workEnd == end && $0.target.bundleIdentifier == manifest.bundleIdentifier }, "event identity authority")
@@ -129,7 +142,13 @@ func check(_ value: Bool, _ message: String) throws { if !value { throw Failure.
         try check(!entry.enabled, "update preserves disabled state")
         try store.setEnabled(true, for: entry.id)
         await host.configure(store.entries.filter { $0.id == entry.id })
-        try check(host.instanceID(entry.id) != originalInstance, "update replaces process generation")
+        let preConfigInstance = host.instanceID(entry.id)
+        try check(preConfigInstance != originalInstance, "update replaces process generation")
+        try store.setConfiguration(["liveSnapshot": "true"], for: entry.id)
+        await host.configure(store.entries.filter { $0.id == entry.id })
+        try check(host.instanceID(entry.id) != preConfigInstance, "user configuration update must restart adapter with new CHAR_PLUGIN_CONFIG")
+        let liveSnapshotEvents = host.drainEvents()
+        try check(liveSnapshotEvents.contains { $0.isLiveSnapshot }, "user configuration did not propagate to CHAR_PLUGIN_CONFIG or decode liveSnapshot")
         try store.remove(id: entry.id); await host.configure(store.entries.filter { $0.id == entry.id })
         try check(host.runningProcessIDs.isEmpty, "delete cleanup")
         let direct = try AdapterProcess(plugin:manifest,descriptor:manifest.adapter!,packageURL:source,environment:environment.merging(["CHAR_WORK_END":end.rawValue]) { _, new in new })

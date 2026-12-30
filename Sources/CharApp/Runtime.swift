@@ -50,7 +50,16 @@ actor ObservationWorker {
         runtime = CompanionRuntime()
         runtime?.start()
     }
-    func applicationWillTerminate(_ notification: Notification) { runtime?.capabilityHost?.stopAll() }
+    func applicationWillTerminate(_ notification: Notification) {
+        runtime?.stopMonitoring()
+        runtime?.capabilityHost?.stopAll()
+    }
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        guard let runtime else { return }
+        if runtime.handleDroppedPackageURLs(urls) {
+            runtime.showSettings()
+        }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
@@ -63,8 +72,15 @@ actor ObservationWorker {
     private let login: LoginItemController?
     var canManageLoginAtLogin: Bool { login?.canManage == true }
     let worker: ObservationWorker?
+    var loungeBridge: (any LoungeBridgeClient)?
+    private var loungePollInFlight = false
+    private var nextLoungePollAt = Date.distantPast
+    private var loungePollBackoff = LoungePollBackoff()
+    private var loungeVisitsInFlight: Set<SessionKey> = []
+    private var navigationGeneration = 0
     let pluginStore: IntegrationPluginStore?
     let skinStore: PetSkinStore?
+    let presetStore: AppearancePresetStore?
     let interfaceImages: DecodedImageCache
     private var memoryPressure: DispatchSourceMemoryPressure?
     var pluginRegistryRevision: Date?
@@ -75,13 +91,24 @@ actor ObservationWorker {
     var capabilityRevision = 0
     var nextCapabilityRetry = Date.distantPast
     @Published var pluginHealth: [String: PluginHealth] = [:]
+    @Published var pluginDiagnostics: [String: [String]] = [:]
     @Published var pluginEntries: [IntegrationPluginEntry] = []
     @Published var skins: [PetSkinManifest] = []
     @Published var selectedSkinID = "char.default"
     @Published var useAppearanceBehavior = true
     @Published var selectedThemeID = ""
+    @Published var slotSelection = AppearanceSlotSelection()
+    @Published var appearanceOverrides = AppearanceOverrides()
+    @Published var appearanceStyleRevision = "0"
+    @Published var presets: [AppearancePreset] = []
+    @Published var activePresetID: String?
+    @Published var devWatchState: AppearanceDevWatchState = .inactive
+    @Published var creatorShowGuides = false
+    var devWatcher: AppearanceDevWatcher?
     @Published var installedIconStatus = ""
     var loadedAppearanceID: String?
+    var loadedScriptRef: AppearanceAssetRef?
+    var loadedIconSignature = ""
     var appearanceScript: AppearanceScriptHost?
     var appearanceGeneration = 0
     var appearanceApplyingActions = false
@@ -96,7 +123,7 @@ actor ObservationWorker {
     var bubbleCapacity: Int {
         appearanceCapacity(for: petPlacement)
     }
-    private var companionPreferences = CompanionPreferences()
+    @Published private(set) var companionPreferences = CompanionPreferences()
     private let companionPreferencesURL: URL
     @Published var settings: CharSettings
     @Published var snapshot: AttentionSnapshot
@@ -121,13 +148,25 @@ actor ObservationWorker {
     @Published var automationStatus = ""
     @Published var busy = false
     @Published var homeShortcutStatus = ""
+    @Published var quickCommandShortcutStatus = ""
     private var homeShortcut: HomeShortcutController!
+    private var quickCommandShortcut: QuickCommandShortcutController!
     private var fixtureHotKey: FixtureHomeHotKeyService?
-    private var timer: Timer?
+    var fixtureQuickHotKey: FixtureHomeHotKeyService?
+    private var journalTimer: Timer?
+    private var deadlineTimer: Timer?
+    private var hookDirectoryWatcher: DispatchSourceFileSystemObject?
+    private var hookFileWatcher: DispatchSourceFileSystemObject?
+    private var hookDirectoryFD: Int32 = -1
+    private var hookFileFD: Int32 = -1
+    private var lastObservedActivityAt = Date.distantPast
+    private var currentJournalInterval: TimeInterval = 0
     private var polling = false
     private var tickRequested = false
     private var tickScheduled = false
-    private var displayTimer: Timer?
+    private var focusMonitor: ForegroundFocusMonitor?
+    private var displaySettleTimer: Timer?
+    private var lastDisplaySnapshot: ForegroundDisplaySnapshot?
     private var statusBar: StatusBarController?
     var appearanceMenuBarIcon: NSImage? { statusBar?.iconImage }
     let performanceMonitor = PerformanceMonitor()
@@ -146,6 +185,8 @@ actor ObservationWorker {
     var interactionPanel: CompanionInteractionPanel?
     var interactionSourceTask: Task<ReturnAnchor?, Never>?
     var interactionIsFeedback = false
+    var quickCommandOpen = false
+    var quickCommandKeyMonitor: Any?
     var settingsWindow: NSWindow?
     private var currentDisplay: String?
     private var feedbackGeneration = 0
@@ -154,7 +195,7 @@ actor ObservationWorker {
 
     override init() {
         PerformanceWork.stage("init.begin")
-        smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke") || CommandLine.arguments.contains("--interaction-smoke")
+        smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke") || CommandLine.arguments.contains("--interaction-smoke") || CommandLine.arguments.contains("--lounge-check") || CommandLine.arguments.contains("--lounge-live-check")
         demo = smoke || CommandLine.arguments.contains("--demo")
         let preview = Bundle.main.object(forInfoDictionaryKey: "CharAppearancePreview") as? Bool == true
         let directory = demo ? FileManager.default.temporaryDirectory.appendingPathComponent("Char-fixture-\(UUID().uuidString)")
@@ -164,13 +205,21 @@ actor ObservationWorker {
         companionPreferencesURL = directory.appendingPathComponent("companion.json")
         pluginStore = try? IntegrationPluginStore(directory: directory.appendingPathComponent("integrations"),
             bundledPackages: (Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL : nil).map {
-                [$0.appendingPathComponent("Integrations/codex-desktop-feedback.charintegration"),
-                 $0.appendingPathComponent("Integrations/pi.charintegration")]
+                [
+                    "Integrations/claude-code.charintegration",
+                    "Integrations/codex-cli.charintegration",
+                    "Integrations/codex-desktop-feedback.charintegration",
+                    "Integrations/deepseek-desktop.charintegration",
+                    "Integrations/kimi-cli.charintegration",
+                    "Integrations/kimi-desktop.charintegration",
+                    "Integrations/pi.charintegration"
+                ].map($0.appendingPathComponent)
             } ?? [])
         PerformanceWork.stage("init.plugins")
         let uiImages = DecodedImageCache(budget:2*1024*1024)
         interfaceImages = uiImages
         skinStore = try? PetSkinStore(directory: directory.appendingPathComponent("skins"),interfaceImages:uiImages)
+        presetStore = try? AppearancePresetStore(directory: directory.appendingPathComponent("presets"))
         PerformanceWork.stage("init.skins")
         let loaded: CharSettings
         let loadMessage: String
@@ -184,20 +233,26 @@ actor ObservationWorker {
         platform = demo ? nil : MacOSPlatform()
         login = demo ? nil : LoginItemController()
         worker = demo ? nil : ObservationWorker()
+        loungeBridge = demo ? nil : LoungeBridgeConfiguration.executablePath().map { ExecutableLoungeBridge(executablePath: $0) }
         super.init()
         PerformanceWork.stage("init.services")
         if smoke {
             let service = FixtureHomeHotKeyService()
             fixtureHotKey = service
             homeShortcut = HomeShortcutController(service: service) { [weak self] in self?.returnHome() }
+            let quickService = FixtureHomeHotKeyService()
+            fixtureQuickHotKey = quickService
+            quickCommandShortcut = QuickCommandShortcutController(service: quickService) { [weak self] in self?.toggleQuickCommand() }
         } else {
             homeShortcut = HomeShortcutController { [weak self] in self?.returnHome() }
+            quickCommandShortcut = QuickCommandShortcutController { [weak self] in self?.toggleQuickCommand() }
         }
         setupMessage = loadMessage
         if let pluginStore { pluginEntries = pluginStore.entries }
         else { setupSection = "plugins"; setupMessage = localized("插件目录无法加载；请检查本地配置。", "Could not load plugin directory.") }
         platform?.configure(plugins: pluginEntries.filter(\.enabled).map(\.plugin))
         refreshSkins()
+        migrateLegacyAttentionAudioIfNeeded()
         if let data = try? Data(contentsOf: companionPreferencesURL),
            let saved = try? JSONDecoder().decode(CompanionPreferences.self, from: data) {
             companionPreferences = saved; petPlacement = saved.placement; petSize = saved.petSize; bubbleDistance = saved.bubbleDistance
@@ -214,6 +269,7 @@ actor ObservationWorker {
         PerformanceWork.stage("start.capabilities")
         panel = CompanionPanel(runtime: self)
         refreshSkins()
+        migrateLegacyAttentionAudioIfNeeded()
         place(on: NSScreen.main ?? NSScreen.screens.first, animated: false)
         panel.orderFrontRegardless()
         statusBar = StatusBarController(runtime: self)
@@ -237,13 +293,17 @@ actor ObservationWorker {
         }
         observationGeneration.configure(enabled: enabledWorkEnds, externallyMonitored: externallyMonitoredWorkEnds, at: Date())
         let initialConfiguration = observationGeneration
+        quickCommandShortcut.setEnabled(settings.quickCommandEnabled)
+        refreshQuickCommandShortcutStatus()
+        installHookStreamWatchers()
         Task {
             await worker?.configure(initialConfiguration)
             await worker?.start()
             PerformanceWork.stage("start.observation-baseline")
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleObservationTick() }
-            }
+            if self.loungeBridge != nil { self.scheduleLoungePoll() }
+            self.lastObservedActivityAt = Date()
+            self.reconcileObservationTimers()
+            self.scheduleObservationTick()
         }
         if smoke {
             Task {
@@ -273,6 +333,129 @@ actor ObservationWorker {
         publish()
     }
 
+    func stopMonitoring() {
+        journalTimer?.invalidate(); journalTimer = nil
+        deadlineTimer?.invalidate(); deadlineTimer = nil
+        displaySettleTimer?.invalidate(); displaySettleTimer = nil
+        focusMonitor?.stop(); focusMonitor = nil
+        hookFileWatcher?.cancel(); hookFileWatcher = nil
+        hookDirectoryWatcher?.cancel(); hookDirectoryWatcher = nil
+        quickCommandShortcut.setEnabled(false)
+        homeShortcut.updateHold(false)
+        panel?.surface.dispose()
+    }
+
+    private func hookEventsURL() -> URL {
+        if demo {
+            return store.fileURL.deletingLastPathComponent().appendingPathComponent("harness-hooks.jsonl")
+        }
+        if let custom = ProcessInfo.processInfo.environment["CHAR_HOOK_EVENTS"], !custom.isEmpty {
+            return URL(fileURLWithPath: custom)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Char/harness-hooks.jsonl")
+    }
+
+    private func installHookStreamWatchers() {
+        guard !demo else { return }
+        let fileURL = hookEventsURL().resolvingSymlinksInPath()
+        let dirURL = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        if hookDirectoryWatcher == nil {
+            let dirFD = open(dirURL.path, O_EVTONLY)
+            if dirFD >= 0 {
+                hookDirectoryFD = dirFD
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: dirFD,
+                    eventMask: [.write, .rename, .delete],
+                    queue: .main
+                )
+                source.setEventHandler { [weak self] in
+                    guard let self else { return }
+                    self.armHookFileWatcher(at: fileURL)
+                    self.scheduleObservationTick()
+                }
+                source.setCancelHandler { close(dirFD) }
+                hookDirectoryWatcher = source
+                source.resume()
+            }
+        }
+        armHookFileWatcher(at: fileURL)
+    }
+
+    private func armHookFileWatcher(at fileURL: URL) {
+        if hookFileWatcher != nil {
+            if hookFileFD >= 0 {
+                var info = stat()
+                var pathInfo = stat()
+                if fstat(hookFileFD, &info) == 0, stat(fileURL.path, &pathInfo) == 0,
+                   info.st_ino == pathInfo.st_ino, info.st_dev == pathInfo.st_dev {
+                    return
+                }
+            }
+            hookFileWatcher?.cancel()
+            hookFileWatcher = nil
+            hookFileFD = -1
+        }
+        let fd = open(fileURL.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        hookFileFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .attrib, .rename, .delete],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let flags = source.data
+            if flags.contains(.delete) || flags.contains(.rename) {
+                self.hookFileWatcher?.cancel()
+                self.hookFileWatcher = nil
+                self.hookFileFD = -1
+                self.armHookFileWatcher(at: fileURL)
+            }
+            self.scheduleObservationTick()
+        }
+        source.setCancelHandler { close(fd) }
+        hookFileWatcher = source
+        source.resume()
+    }
+
+    func reconcileObservationTimers() {
+        scheduleRouterDeadline()
+        let needsLocalPoll = !observationGeneration.localEnabled.isEmpty || loungeBridge != nil ||
+            pluginEntries.contains { $0.enabled && $0.plugin.adapter?.capabilities.contains(.monitor) == true && $0.plugin.workEnd.map { !externallyMonitoredWorkEnds.contains($0) } == true }
+        guard needsLocalPoll else {
+            journalTimer?.invalidate(); journalTimer = nil; currentJournalInterval = 0
+            return
+        }
+        let hasActiveWork = snapshot.bubbles.contains { $0.runningCount > 0 || $0.pendingCount > 0 } ||
+            Date().timeIntervalSince(lastObservedActivityAt) < 15
+        let desiredInterval: TimeInterval = demo ? 0.5 : (hasActiveWork ? 0.5 : 2.0)
+        guard journalTimer == nil || abs(currentJournalInterval - desiredInterval) > 0.05 else { return }
+        journalTimer?.invalidate()
+        currentJournalInterval = desiredInterval
+        let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleObservationTick() }
+        }
+        timer.tolerance = desiredInterval >= 2.0 ? 0.3 : 0.08
+        RunLoop.main.add(timer, forMode: .common)
+        journalTimer = timer
+    }
+
+    private func scheduleRouterDeadline() {
+        deadlineTimer?.invalidate()
+        deadlineTimer = nil
+        guard let next = router.nextDeadline else { return }
+        let delay = max(0.015, next.timeIntervalSinceNow)
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleObservationTick() }
+        }
+        timer.tolerance = min(0.05, delay * 0.1)
+        RunLoop.main.add(timer, forMode: .common)
+        deadlineTimer = timer
+    }
+
     func scheduleObservationTick() {
         tickRequested = true
         guard !tickScheduled, !polling, !busy else { return }
@@ -291,6 +474,7 @@ actor ObservationWorker {
         defer { polling = false; if tickRequested { scheduleObservationTick() } }
         let batch = await worker?.poll()
         let drainedPluginEvents = capabilityHost?.drainEvents() ?? []
+        if loungeBridge != nil { scheduleLoungePoll() }
         refreshCapabilityHealth()
         if Date() >= nextCapabilityRetry, pluginEntries.contains(where: {
             $0.enabled && $0.plugin.adapter?.capabilities.contains(.monitor) == true &&
@@ -299,10 +483,16 @@ actor ObservationWorker {
         let events = batch.map { batch in batch.events.filter { observationGeneration.accepts($0.key.workEnd, from: batch.configuration) } } ?? []
         let monitorStarts = capabilityHost?.monitoringStartedAt ?? [:]
         let pluginEvents = drainedPluginEvents.filter { observationGeneration.acceptsPlugin($0, monitoringStartedAt: monitorStarts[$0.key.workEnd]) }
+        if !events.isEmpty || !pluginEvents.isEmpty { lastObservedActivityAt = Date() }
         router.ingest((events + pluginEvents).sorted { $0.timestamp < $1.timestamp }) // A complete sleep/wake batch precedes any focus or time advancement.
         if let host = capabilityHost {
             router.invalidateFeedbackInstances(host.interactionInstances)
-            for request in host.drainFeedbackRequests() where enabledWorkEnds.contains(request.occurrence.key.workEnd) { router.receiveFeedback(request) }
+            for request in host.drainFeedbackRequests() where enabledWorkEnds.contains(request.occurrence.key.workEnd) {
+                router.receiveFeedback(request)
+                if !effectiveSettings.inlineFeedbackEnabled {
+                    host.handoffFeedback(for: request.occurrence.key, requestID: request.requestID)
+                }
+            }
         }
         refreshCapabilityHealth()
         if batch?.hasPendingData == true || capabilityHost?.hasPendingData == true {
@@ -327,14 +517,76 @@ actor ObservationWorker {
             if sourceActive { focus.sourceAnchorID = router.snapshot.hold?.anchor.id }
             // No other await may age this keyboard-focus proof before the router consumes it.
             focus.exactSession = await exactCapabilityFocus()
+            if let exact = focus.exactSession {
+                capabilityHost?.handoffFeedback(for: exact)
+            }
             let verifiedAt = Date()
             router.updateFocus(focus, at: verifiedAt)
         } else { router.advance(to: Date()) }
         publish()
     }
 
+    private func scheduleLoungePoll() {
+        guard let bridge = loungeBridge, !loungePollInFlight, loungeVisitsInFlight.isEmpty, Date() >= nextLoungePollAt else { return }
+        loungePollInFlight = true
+        Task { [weak self] in
+            let result = await bridge.list()
+            guard let self else { return }
+            self.loungePollInFlight = false
+            switch result {
+            case let .success(notices):
+                let transition = self.loungePollBackoff.recordSuccess()
+                self.nextLoungePollAt = Date().addingTimeInterval(transition.retryDelay)
+                if let notice = transition.terminalNotice {
+                    FileHandle.standardError.write(Data((notice + "\n").utf8))
+                }
+                guard !self.busy, self.loungeVisitsInFlight.isEmpty else { return }
+                let now = Date()
+                if self.router.syncLoungeNotices(notices, at: now) {
+                    self.router.advance(to: now)
+                    self.publish()
+                }
+            case let .failure(error):
+                let transition = self.loungePollBackoff.recordFailure(error)
+                self.nextLoungePollAt = Date().addingTimeInterval(transition.retryDelay)
+                if let notice = transition.terminalNotice {
+                    FileHandle.standardError.write(Data((notice + "\n").utf8))
+                }
+            }
+        }
+    }
+
     func visit(_ workEnd: WorkEnd) {
         guard !busy else { return }
+        if workEnd.isLoungeManaged {
+            let choices = router.loungeVisitChoices()
+            if choices.count == 1, let selected = choices.first {
+                closeInteraction()
+                if let request = router.openFeedback(for: selected.key) { openInlineFeedback(request, selected: selected) }
+                else { performVisit(selected) }
+                return
+            }
+            guard choices.count > 1 else { return }
+            closeInteraction()
+            interactionSourceTask = beginVisitSourceCapture()
+            let refreshed = router.loungeVisitChoices()
+            guard refreshed.count > 1 else {
+                discardInteractionSource(); visit(workEnd); return
+            }
+            let content = SessionChoicesView(choices: refreshed, label: { choice in
+                LoungeChoiceFormatting.title(for: choice, among: refreshed)
+            }, detail: { choice in
+                LoungeChoiceFormatting.harness(for: choice)
+            }, state: { [weak self] choice in
+                guard let self else { return "" }
+                if case let .stopped(reason) = choice.state { return self.localizedTitle(reason) }
+                return self.localized("等待确认", "Confirming")
+            }, select: { [weak self] choice in self?.performVisit(choice, usingPanelSource: true) }, layoutChanged: { [weak self] in
+                DispatchQueue.main.async { [weak self] in self?.interactionPanel?.fitContent() }
+            })
+            showInteraction(content: content, workEnd: workEnd, width: 340, height: 320)
+            return
+        }
         if let selected = router.defaultVisit(for: workEnd) {
             closeInteraction()
             if let request = router.openFeedback(for: selected.key) { openInlineFeedback(request, selected: selected) }
@@ -366,39 +618,121 @@ actor ObservationWorker {
         showInteraction(content: content, workEnd: workEnd, width: 340, height: 320)
     }
 
+    func beginPrePanelOriginCapture() -> Task<ReturnAnchor?, Never> {
+        if demo { let anchor = fixtureAnchor(); return Task { anchor } }
+        return beginOriginCapture()
+    }
+
     func beginVisitSourceCapture() -> Task<ReturnAnchor?, Never> {
-        guard effectiveOriginPolicy != .disabled, router.snapshot.hold == nil || effectiveOriginPolicy == .latest else { return Task { nil } }
+        guard !isHoldPinned, effectiveOriginPolicy != .disabled, router.snapshot.hold == nil || effectiveOriginPolicy == .latest else { return Task { nil } }
         if demo { let anchor = fixtureAnchor(); return Task { anchor } }
         return beginOriginCapture()
     }
     func captureVisitSource() async -> ReturnAnchor? { await beginVisitSourceCapture().value }
 
     func performVisit(_ selected: SessionVisit, usingPanelSource: Bool = false) {
-        guard !busy else { return }
+        let isLounge = selected.key.workEnd.isLoungeManaged
+        if isLounge {
+            guard !loungeVisitsInFlight.contains(selected.key) else { return }
+        } else {
+            guard !busy else { return }
+        }
         guard router.visitRequest(for: selected.key) != nil || (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
             closeInteraction(); return
         }
         let panelSource = usingPanelSource ? interactionSourceTask : nil
         if usingPanelSource { interactionSourceTask = nil }
         closeInteraction()
-        busy = true
+        navigationGeneration += 1
+        let visitGeneration = navigationGeneration
+        if isLounge {
+            loungeVisitsInFlight.insert(selected.key)
+        } else {
+            busy = true
+        }
         Task {
             let source = usingPanelSource ? await panelSource?.value : await captureVisitSource()
             guard router.visitRequest(for: selected.key) != nil ||
                   (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
-                if let source { releaseOrigin(source) }; busy = false; publish(); return
+                if let source { releaseOrigin(source) }
+                if isLounge { loungeVisitsInFlight.remove(selected.key) } else { busy = false }
+                publish(); return
             }
+            capabilityHost?.handoffFeedback(for: selected.key)
             let outcome = await visitCapability(selected.key.workEnd, nativeID: selected.key.nativeID, target: selected.target)
+            let isLatestNavigation = navigationGeneration == visitGeneration
             if outcome != .unavailable { panel.surface.dismissFeedback(for: selected.key.workEnd) }
-            router.completeVisit(selected, outcome: outcome, sourceAnchor: source, at: Date())
-            if let source, router.snapshot.hold?.anchor.id != source.id { releaseOrigin(source) }
-            busy = false
+            if isLatestNavigation {
+                router.completeVisit(selected, outcome: outcome, sourceAnchor: source, at: Date())
+                if let source, router.snapshot.hold?.anchor.id != source.id { releaseOrigin(source) }
+            } else {
+                if let source { releaseOrigin(source) }
+                router.completeVisit(selected, outcome: outcome, sourceAnchor: nil, at: Date(), preserveNavigationFeedback: true)
+            }
+            if isLounge {
+                loungeVisitsInFlight.remove(selected.key)
+            } else {
+                busy = false
+            }
             publish()
-            scheduleFeedbackClear()
+            if isLatestNavigation { scheduleFeedbackClear() }
         }
     }
 
     func ignore(_ workEnd: WorkEnd) { router.ignoreNext(for: workEnd); publish() }
+
+    var isHoldPinned: Bool { snapshot.hold?.isPinned == true }
+
+    func togglePinOrigin() {
+        guard !busy else { return }
+        if isHoldPinned {
+            _ = router.setHoldPinned(false)
+            publish()
+            return
+        }
+        if snapshot.hold != nil {
+            _ = router.setHoldPinned(true)
+            publish()
+            return
+        }
+        let capture = beginPrePanelOriginCapture()
+        Task {
+            guard let anchor = await capture.value else { return }
+            if !router.pinOrigin(anchor) {
+                releaseOrigin(anchor)
+            }
+            publish()
+        }
+    }
+
+    func retryQuickCommandShortcut() { quickCommandShortcut.retry(); refreshQuickCommandShortcutStatus() }
+    func refreshQuickCommandShortcutStatus() {
+        let next: String
+        switch quickCommandShortcut.status {
+        case .inactive:
+            next = settings.quickCommandEnabled ? localized("Ctrl+Shift+B 未激活", "Ctrl+Shift+B inactive") : localized("快速指挥环已关闭", "Quick Command disabled")
+        case .registered:
+            next = smoke ? localized("演示：Ctrl+Shift+B 快速指挥", "Fixture: Ctrl+Shift+B ready") : localized("Ctrl+Shift+B 已就绪", "Ctrl+Shift+B ready")
+        case let .failed(code):
+            next = localized("Ctrl+Shift+B 注册失败（\(code)）", "Ctrl+Shift+B failed (\(code))")
+        }
+        if quickCommandShortcutStatus != next { quickCommandShortcutStatus = next }
+    }
+
+    func clearPluginDiagnostics(_ id: String) {
+        capabilityHost?.clearDiagnostics(for: id)
+        pluginDiagnostics = capabilityHost?.diagnostics ?? [:]
+    }
+
+    func savePluginConfiguration(_ id: String, values: [String: String]) {
+        do {
+            try pluginStore?.setConfiguration(values, for: id)
+            reloadPlugins()
+        } catch {
+            setupSection = "plugins"
+            setupMessage = localized("无法保存插件配置：\(error)", "Could not save plugin configuration: \(error)")
+        }
+    }
 
     func returnHome() {
         guard router.snapshot.hold != nil else { return }
@@ -428,6 +762,7 @@ actor ObservationWorker {
             }
             return
         }
+        navigationGeneration += 1
         busy = true
         panel.surface.returnFeedback()
         appearanceEvent("return")
@@ -443,6 +778,22 @@ actor ObservationWorker {
     func saveSettings() {
         settings = settings.normalized()
         if !settings.soundEnabled { audio.stop(); appearanceAudioRevision += 1 }
+        if !effectiveSettings.inlineFeedbackEnabled {
+            for request in router.pendingFeedbackRequests {
+                capabilityHost?.handoffFeedback(for: request.occurrence.key, requestID: request.requestID)
+            }
+        }
+        platform?.configure(
+            plugins: pluginEntries.filter(\.enabled).map(\.plugin),
+            preciseTabbit: settings.preciseTabbitReturnEnabled,
+            preciseVSCode: settings.preciseVSCodeReturnEnabled
+        )
+        if let anchor = router.snapshot.hold?.anchor,
+           anchor.accuracy == .exact && capabilityOrigins[anchor.id] == nil && platform?.isAnchorValid(anchor) == false {
+            router.endHold()
+        }
+        quickCommandShortcut.setEnabled(settings.quickCommandEnabled)
+        refreshQuickCommandShortcutStatus()
         router.updateSettings(effectiveSettings)
         do { try store.save(settings) } catch { setupSection = "general"; setupMessage = error.localizedDescription }
         publish(forceRefresh: true)
@@ -505,15 +856,18 @@ actor ObservationWorker {
         default: automationStatus = localized("不可用", "Unavailable")
         }
     }
-    func showSettings() {
+    func showSettings(section: String? = nil) {
+        if let section, !section.isEmpty {
+            settings.selectedSettingsSection = section
+        }
         refreshStatus()
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 720),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 660),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.minSize = NSSize(width: 780, height: 560)
             window.title = localized("Char 设置", "Char Settings")
             window.collectionBehavior = [.fullScreenNone]
             window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-            window.standardWindowButton(.zoomButton)?.isHidden = true
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(runtime: self))
@@ -557,11 +911,15 @@ actor ObservationWorker {
         }
         homeShortcut.updateHold(next.hold != nil)
         refreshHomeShortcutStatus()
+        refreshQuickCommandShortcutStatus()
+        reconcileObservationTimers()
         if changed || forceRefresh { panel?.surface.refresh(); statusBar?.refresh() }
         let effects = router.drainEffects()
         if demo && settings.soundEnabled { demoSoundCount += effects.filter { $0.notices.contains(where: \.audible) }.count }
         for notice in effects.flatMap(\.notices) {
-            appearanceEvent(notice.stage == .initial ? "attentionNotified" : "attentionEscalated",
+            let eventName = notice.stage == .initial ? "attentionNotified" : "attentionEscalated"
+            panel?.surface.emitAttentionParticleBurst(eventName, workEnd: notice.occurrence.key.workEnd)
+            appearanceEvent(eventName,
                             workEnd: notice.occurrence.key.workEnd.rawValue, state: notice.reason.rawValue,
                             metadata: ["notificationID": notice.occurrence.id, "reason": notice.reason.rawValue,
                                        "group": notice.group.rawValue, "stage": notice.stage.rawValue],
@@ -632,27 +990,63 @@ actor ObservationWorker {
         panel.surface.refresh()
         saveCompanionPreferences()
     }
+    func resetBubbleDistance() {
+        companionPreferences.resetBubbleDistance()
+        bubbleDistance = companionPreferences.bubbleDistance
+        panel.surface.refresh()
+        saveCompanionPreferences()
+    }
+    func setBubbleLimit(_ limit: Int?) {
+        companionPreferences.setBubbleLimit(limit)
+        panel.surface.refresh()
+        saveCompanionPreferences()
+    }
     private func installDesktopTracking() {
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(workspaceActivated), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         guard !demo else { return }
-        displayTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.trackFocusedDisplay() }
+        let monitor = ForegroundFocusMonitor { [weak self] snapshot in
+            self?.handleForegroundDisplaySnapshot(snapshot)
         }
-        if let displayTimer { RunLoop.main.add(displayTimer, forMode: .common) }
+        focusMonitor = monitor
+        monitor.start()
     }
-    @objc private func workspaceActivated() { trackFocusedDisplay() }
+    @objc private func workspaceActivated() {
+        scheduleObservationTick()
+        focusMonitor?.refreshNow()
+    }
     @objc private func spaceChanged() {
         panel.surface.spaceFeedback()
+        scheduleDisplaySettleConfirmation(delay: 0.58)
     }
-    private func trackFocusedDisplay() {
-        // With one screen there can be no migration, so avoid repeated AX/CG window queries.
+    private func handleForegroundDisplaySnapshot(_ snapshot: ForegroundDisplaySnapshot?) {
+        lastDisplaySnapshot = snapshot
+        evaluateFocusedDisplayCandidate()
+    }
+    private func scheduleDisplaySettleConfirmation(delay: TimeInterval) {
+        displaySettleTimer?.invalidate()
+        guard !demo, NSScreen.screens.count > 1 else { displaySettleTimer = nil; return }
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.displaySettleTimer = nil
+                self?.focusMonitor?.refreshNow()
+                self?.evaluateFocusedDisplayCandidate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        displaySettleTimer = timer
+    }
+    private func evaluateFocusedDisplayCandidate() {
         guard appearanceBehavior?.followFocus != false, NSScreen.screens.count > 1, let currentDisplay else { return }
-        let proposed = platform?.foregroundDisplay()?.displayID.map { String($0) }
-        guard let selected = panel.surface.selectFocusedDisplay(proposed,current:currentDisplay),
-              let screen = NSScreen.screens.first(where: { displayKey($0) == selected }) else { return }
-        place(on: screen, animated: true)
+        let proposed = lastDisplaySnapshot?.displayID.map { String($0) }
+        if let selected = panel.surface.selectFocusedDisplay(proposed, current: currentDisplay),
+           let screen = NSScreen.screens.first(where: { displayKey($0) == selected }) {
+            displaySettleTimer?.invalidate(); displaySettleTimer = nil
+            place(on: screen, animated: true)
+        } else if let proposed, proposed != currentDisplay, displaySettleTimer == nil {
+            scheduleDisplaySettleConfirmation(delay: 0.48)
+        }
     }
 
     func setPlacement(_ placement: PetPlacement) {
@@ -687,7 +1081,7 @@ actor ObservationWorker {
         do { try JSONEncoder().encode(companionPreferences).write(to: companionPreferencesURL, options: .atomic) }
         catch { setupSection = "appearance"; setupMessage = localized("无法保存桌宠位置：\(error.localizedDescription)", "Could not save pet position: \(error.localizedDescription)") }
     }
-    private func position(on screen: NSScreen, center: NSPoint, placement: PetPlacement, animated: Bool, remember: Bool = false, dragCommit: Bool = false) {
+    func position(on screen: NSScreen, center: NSPoint, placement: PetPlacement, animated: Bool, remember: Bool = false, dragCommit: Bool = false) {
         currentDisplay = displayKey(screen)
         let area = screen.visibleFrame
         let size = CompanionGeometry.canvasSize
@@ -747,6 +1141,143 @@ actor ObservationWorker {
             do { try await runAppearanceEdgeCheck() } catch { fail("appearance edge: \(error)") }
             NSApp.terminate(nil)
             return
+        }
+        if CommandLine.arguments.contains("--lounge-live-check") {
+            do { try await runLoungeLiveCheck() } catch { fail("lounge live: \(error)") }
+            NSApp.terminate(nil); return
+        }
+        if CommandLine.arguments.contains("--lounge-check") {
+            for end in enabledWorkEnds { router.remove(workEnd: end) }
+            let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("char-lounge-smoke-" + UUID().uuidString)
+            try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+            defer {
+                loungeBridge = nil
+                try? FileManager.default.removeItem(at: tempRoot)
+            }
+            let scriptURL = tempRoot.appendingPathComponent("lounge-bridge.sh")
+            let modeFile = tempRoot.appendingPathComponent("mode")
+            try? Data("fail-one".utf8).write(to: modeFile, options: .atomic)
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let script = """
+            #!/bin/sh
+            if [ "$1" = "list" ]; then
+              printf '%s\\n' '{"version":1,"items":[{"id":"sess-1","noticeId":"notice-1","at":\(nowMs),"reason":"approval","label":"Deploy app","harness":"pi"},{"id":"sess-2","noticeId":"notice-2","at":\(nowMs + 10),"reason":"turnEnded","label":"Fix tests","harness":"antigravity"}]}'
+              exit 0
+            fi
+            if [ "$1" = "visit" ]; then
+              sleep 0.2
+              MODE=$(cat "\(modeFile.path)" 2>/dev/null)
+              if [ "$MODE" = "all-ok" ] || { [ "$2" = "sess-2" ] && [ "$3" = "notice-2" ]; }; then
+                printf '%s\\n' '{"ok":true}'
+                exit 0
+              fi
+              printf '%s\\n' '{"ok":false}'
+              exit 1
+            fi
+            exit 2
+            """
+            try? Data(script.utf8).write(to: scriptURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+            loungeBridge = ExecutableLoungeBridge(executablePath: scriptURL.path, listTimeout: 1.5, visitTimeout: 2.0)
+            nextLoungePollAt = Date.distantPast
+            scheduleLoungePoll()
+            for _ in 0..<100 {
+                if router.loungeVisitChoices().count == 2 { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            guard router.loungeVisitChoices().count == 2 else { fail("lounge bridge list did not populate 2 items") }
+
+            let cliNow = Date()
+            router.ingest([ObservationEvent(key: SessionKey(workEnd: .claudeCode, nativeID: "self-cli"),
+                target: SessionTarget(bundleIdentifier: "dev.warp.Warp-Stable"), timestamp: cliNow, state: .stopped(.question))])
+            router.advance(to: cliNow); publish()
+
+            guard let loungeButton = panel.surface.buttons.first(where: { $0.renderedWorkEnd == .loungeCuckoo }),
+                  let cliButton = panel.surface.buttons.first(where: { $0.renderedWorkEnd == .claudeCode }),
+                  let loungeShell = loungeButton.ownedShellImage,
+                  let cliShell = cliButton.ownedShellImage else { fail("lounge/cli buttons missing") }
+            guard bubbleVisualStyle(for: .loungeCuckoo) == .pixel, bubbleVisualStyle(for: .claudeCode) == .standard,
+                  (loungeShell.dataProvider?.data as Data?) != (cliShell.dataProvider?.data as Data?),
+                  loungeButton.containsInteractivePoint(NSPoint(x: 1, y: 1)) == cliButton.containsInteractivePoint(NSPoint(x: 1, y: 1)),
+                  loungeButton.containsInteractivePoint(NSPoint(x: loungeButton.bounds.midX, y: loungeButton.bounds.midY)) == cliButton.containsInteractivePoint(NSPoint(x: cliButton.bounds.midX, y: cliButton.bounds.midY)) else { fail("pixel style isolation failed") }
+
+            let originalLoungeData = loungeShell.dataProvider?.data as Data?
+            settings.agentBubbleStyles[WorkEnd.loungeCuckoo.rawValue] = .standard
+            publish(forceRefresh: true)
+            let standardLoungeData = loungeButton.ownedShellImage?.dataProvider?.data as Data?
+            guard originalLoungeData != nil, standardLoungeData != nil, standardLoungeData != originalLoungeData else {
+                fail("switching lounge bubble style to standard did not update shell image")
+            }
+            settings.agentBubbleStyles.removeValue(forKey: WorkEnd.loungeCuckoo.rawValue)
+            publish(forceRefresh: true)
+            let restoredLoungeData = loungeButton.ownedShellImage?.dataProvider?.data as Data?
+            guard restoredLoungeData == originalLoungeData else {
+                fail("restoring lounge bubble style to default did not match original shell image")
+            }
+
+            settings.inlineFeedbackEnabled = true
+            router.updateSettings(effectiveSettings)
+            guard router.defaultVisit(for: .loungeCuckoo) == nil else { fail("multi-session lounge selection") }
+            visit(.loungeCuckoo)
+            guard interactionPanel != nil else { fail("multi-session chooser did not open") }
+            closeInteraction()
+
+            let choices = router.loungeVisitChoices()
+            let choice1 = choices.first { $0.target.loungeNoticeID == "notice-1" }!
+            let choice2 = choices.first { $0.target.loungeNoticeID == "notice-2" }!
+            guard router.openFeedback(for: choice1.key) == nil else { fail("magic bubble did not degrade for lounge") }
+
+            // 1) Failed Lounge visit: must not set global busy, must pause list refresh, and must retain bubble.
+            performVisit(choice1)
+            guard !busy, loungeVisitsInFlight.contains(choice1.key) else { fail("lounge visit blocked global busy") }
+            nextLoungePollAt = Date.distantPast
+            scheduleLoungePoll()
+            guard !loungePollInFlight else { fail("lounge list poll was not paused during visit") }
+            for _ in 0..<100 {
+                if !loungeVisitsInFlight.contains(choice1.key) { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            guard !loungeVisitsInFlight.contains(choice1.key),
+                  snapshot.navigationFeedback == .unavailable,
+                  router.loungeVisitChoices().count == 2,
+                  snapshot.hold == nil else { fail("failed visit did not retain bubble cleanly") }
+
+            // 2) Concurrent later navigation protection: start Lounge visit (0.2s), then immediately visit Claude CLI.
+            performVisit(choice2)
+            guard !busy else { fail("lounge visit blocked concurrent self-use CLI visit") }
+            visit(.claudeCode)
+            for _ in 0..<50 {
+                if !busy, snapshot.hold != nil { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard let cliHold = snapshot.hold else { fail("concurrent self-use CLI visit failed to create Hold") }
+            for _ in 0..<100 {
+                if loungeVisitsInFlight.isEmpty { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            guard router.loungeVisitChoices().map(\.target.loungeNoticeID) == ["notice-1"],
+                  snapshot.hold == cliHold else { fail("stale lounge visit overwrote newer Hold") }
+            endHold()
+
+            // 3) Successful .fallback Lounge visit clears bubble and keeps Ctrl+B Hold/return working.
+            try? Data("all-ok".utf8).write(to: modeFile, options: .atomic)
+            visit(.loungeCuckoo)
+            for _ in 0..<100 {
+                if loungeVisitsInFlight.isEmpty { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            guard router.loungeVisitChoices().isEmpty,
+                  snapshot.navigationFeedback == .fallback,
+                  snapshot.hold != nil else { fail("successful lounge .fallback visit did not clear bubble or create Hold") }
+            fixtureHotKey?.fire()
+            for _ in 0..<50 {
+                if !busy, snapshot.hold == nil { break }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard snapshot.hold == nil else { fail("Ctrl+B return failed after lounge .fallback visit") }
+            print("Char lounge check passed: pixel isolation, non-blocking busy, paused list poll, concurrent Hold protection, .fallback dismissal and Ctrl+B return")
+            NSApp.terminate(nil); return
         }
         if CommandLine.arguments.contains("--bubble-state-check") {
             for end in enabledWorkEnds { router.remove(workEnd: end) }
@@ -1000,11 +1531,28 @@ actor ObservationWorker {
         guard !snapshot.bubbles.contains(where: { $0.workEnd == .pi }) else { fail("re-enabled Agent replayed history") }
         visit(.deepseekDesktop)
         try? await Task.sleep(nanoseconds: 100_000_000)
-        deletePlugin("builtin.source.wechat")
-        guard snapshot.hold?.anchor.id == "fixture-wechat", homeShortcut.status == .registered else { fail("generic origin was invalidated by plugin deletion") }
+        settings.preciseTabbitReturnEnabled = false
+        saveSettings()
+        guard snapshot.hold?.anchor.id == "fixture-wechat", homeShortcut.status == .registered else { fail("generic origin was invalidated by precise enhancer toggle") }
+        settings.preciseTabbitReturnEnabled = true
+        saveSettings()
+        // Exercise Pinned Origin persistence across Ctrl+B return and Quick Command Ring shortcut.
+        togglePinOrigin()
+        guard isHoldPinned else { fail("pinning active Hold failed") }
+        fixtureHotKey?.fire()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        guard isHoldPinned, snapshot.hold?.anchor.id == "fixture-wechat" else { fail("Ctrl+B return cleared a pinned origin") }
+        guard quickCommandShortcut.status == .registered else { fail("Quick Command shortcut registration") }
+        fixtureQuickHotKey?.fire()
+        guard quickCommandOpen, interactionPanel != nil else { fail("Quick Command Ring did not open on shortcut") }
+        closeInteraction()
+        guard !quickCommandOpen, interactionPanel == nil else { fail("Quick Command Ring did not close cleanly") }
         endHold()
+        guard !isHoldPinned, snapshot.hold == nil else { fail("endHold did not clear pinned origin") }
+        deletePlugin(piID)
+        guard !pluginEntries.contains(where: { $0.id == piID }) else { fail("plugin delete") }
         restorePlugins()
-        guard pluginEntries.contains(where: { $0.id == "builtin.source.wechat" }) else { fail("source restore") }
+        guard pluginEntries.contains(where: { $0.id == piID }) else { fail("plugin restore") }
         setPetSize(64)
         guard petSize == 64, panel.surface.pet.frame.width == 64,
               let saved = try? JSONDecoder().decode(CompanionPreferences.self, from: Data(contentsOf: companionPreferencesURL)), saved.petSize == 64 else { fail("size apply/persistence") }
@@ -1082,6 +1630,133 @@ actor ObservationWorker {
         do { try await runCapabilitySmoke() } catch { fail("capability integration: \(error)") }
         print("Char fixture smoke passed: \(WorkEnd.allCases.count) work ends, Ctrl+B 回城, past/fallback, first anchor, ignore, return, orbit targets, plugin hot unplug/source removal, five placements and bundled skin; no real integrations")
         NSApp.terminate(nil)
+    }
+
+    private func runLoungeLiveCheck() async throws {
+        struct LoungeLiveSmokeError: Error, CustomStringConvertible {
+            let description: String
+        }
+
+        for end in enabledWorkEnds { router.remove(workEnd: end) }
+        publish()
+        nextLoungePollAt = Date.distantFuture
+
+        guard let bridgePath = LoungeBridgeConfiguration.executablePath() else {
+            throw LoungeLiveSmokeError(description: "\(LoungeBridgeConfiguration.environmentVariable) is not set")
+        }
+        let bridge = ExecutableLoungeBridge(executablePath: bridgePath)
+        loungeBridge = bridge
+        defer {
+            loungeBridge = nil
+            endHold()
+        }
+
+        let initialNotices: [LoungeBridgeNotice]
+        switch await bridge.list() {
+        case let .success(items):
+            initialNotices = items
+        case let .failure(error):
+            throw LoungeLiveSmokeError(description: "list failed: \(error)")
+        }
+        guard !initialNotices.isEmpty else {
+            throw LoungeLiveSmokeError(description: "list returned 0 items (expected at least 1)")
+        }
+
+        let initialTime = Date()
+        _ = router.syncLoungeNotices(initialNotices, at: initialTime)
+        router.advance(to: initialTime)
+        publish()
+
+        guard let loungeButton = panel.surface.buttons.first(where: { $0.renderedWorkEnd == .loungeCuckoo }),
+              !loungeButton.isHidden,
+              loungeButton.hasOwnedImage,
+              let loungeShell = loungeButton.ownedShellImage,
+              loungeButton.statusLayer.contents != nil else {
+            throw LoungeLiveSmokeError(description: "lounge pixel bubble did not render")
+        }
+        let bounds = NSRect(x: 0, y: 0, width: 44, height: 44)
+        let standardShell = BubbleDrawing.raster(size: bounds.size) {
+            BubbleDrawing.shell(in: bounds, tint: .clear)
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        guard bubbleVisualStyle(for: .loungeCuckoo) == .pixel,
+              agentIcon(for: .loungeCuckoo) != nil,
+              !loungeButton.containsInteractivePoint(NSPoint(x: 1, y: 1)),
+              loungeButton.containsInteractivePoint(NSPoint(x: loungeButton.bounds.midX, y: loungeButton.bounds.midY)),
+              let actualData = loungeShell.dataProvider?.data as Data?,
+              let standardData = standardShell?.dataProvider?.data as Data?,
+              !actualData.isEmpty,
+              actualData != standardData else {
+            throw LoungeLiveSmokeError(description: "lounge pixel rendering verification failed")
+        }
+
+        let initialChoices = router.loungeVisitChoices()
+        guard let firstChoice = initialChoices.first,
+              let targetSessionID = firstChoice.target.loungeSessionID,
+              let targetNoticeID = firstChoice.target.loungeNoticeID else {
+            throw LoungeLiveSmokeError(description: "first lounge visit choice missing")
+        }
+        let otherNoticeIDs = Set(initialChoices.dropFirst().compactMap(\.target.loungeNoticeID))
+
+        performVisit(firstChoice)
+        guard loungeVisitsInFlight.contains(firstChoice.key) else {
+            throw LoungeLiveSmokeError(description: "performVisit did not start for \(targetNoticeID)")
+        }
+        let visitDeadline = Date().addingTimeInterval(bridge.visitTimeout + 2.0)
+        while loungeVisitsInFlight.contains(firstChoice.key) && Date() < visitDeadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard !loungeVisitsInFlight.contains(firstChoice.key) else {
+            throw LoungeLiveSmokeError(description: "performVisit timed out for \(targetNoticeID)")
+        }
+        guard snapshot.navigationFeedback == .fallback,
+              snapshot.hold != nil else {
+            throw LoungeLiveSmokeError(description: "performVisit failed (feedback=\(String(describing: snapshot.navigationFeedback)), holdPresent=\(snapshot.hold != nil))")
+        }
+
+        let localAfterIDs = Set(router.loungeVisitChoices().compactMap(\.target.loungeNoticeID))
+        guard !localAfterIDs.contains(targetNoticeID),
+              otherNoticeIDs.isSubset(of: localAfterIDs) else {
+            throw LoungeLiveSmokeError(description: "local router choices mismatch after visit: expected remaining \(otherNoticeIDs.sorted()), got \(localAfterIDs.sorted())")
+        }
+
+        var confirmedNotices: [LoungeBridgeNotice] = []
+        let confirmDeadline = Date().addingTimeInterval(5.0)
+        while true {
+            switch await bridge.list() {
+            case let .success(items):
+                confirmedNotices = items
+            case let .failure(error):
+                throw LoungeLiveSmokeError(description: "confirmation list failed: \(error)")
+            }
+            if !confirmedNotices.contains(where: { $0.noticeId == targetNoticeID }) {
+                break
+            }
+            if Date() >= confirmDeadline {
+                throw LoungeLiveSmokeError(description: "visited notice \(targetNoticeID) still present in bridge list")
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        let confirmedIDs = Set(confirmedNotices.map(\.noticeId))
+        let missingOthers = otherNoticeIDs.subtracting(confirmedIDs)
+        guard missingOthers.isEmpty else {
+            throw LoungeLiveSmokeError(description: "other lounge notices disappeared after visit: \(missingOthers.sorted())")
+        }
+        let confirmTime = Date()
+        _ = router.syncLoungeNotices(confirmedNotices, at: confirmTime)
+        router.advance(to: confirmTime)
+        publish()
+        let finalIDs = Set(router.loungeVisitChoices().compactMap(\.target.loungeNoticeID))
+        guard !finalIDs.contains(targetNoticeID),
+              otherNoticeIDs.isSubset(of: finalIDs) else {
+            throw LoungeLiveSmokeError(description: "synced lounge choices mismatch after confirmation: got \(finalIDs.sorted())")
+        }
+        if confirmedNotices.isEmpty {
+            guard !router.snapshot.bubbles.contains(where: { $0.workEnd == .loungeCuckoo }) else {
+                throw LoungeLiveSmokeError(description: "lounge bubble remained when bridge list became empty")
+            }
+        }
+        print("Char lounge live check passed: bridge=\(bridgePath) visited=\(targetSessionID)/\(targetNoticeID) remaining=\(otherNoticeIDs.count)")
     }
 }
 

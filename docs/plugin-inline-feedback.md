@@ -1,6 +1,6 @@
 # 气泡展开与原生反馈接入指南
 
-Char 的统一气泡展开交互称为**魔法气泡**：会话选择、问卷和审批沿用同一气泡外观。Char 1.3.1 支持插件明确声明选项补充文字。插件提供请求内容和可靠的回答通道，宿主负责显示、输入、提交和后续问题。已完成的参考实现是 [Codex Desktop 0.7.0](../integrations/codex-desktop-feedback/README.md)；各客户端缺口见[能力清单](plugin-feedback-gaps.md)。完整字段、方法与限额以 [interaction-v1 协议](capability-adapter-protocol.md)为准，产品规则见 [ADR 0011](adr/0011-request-scoped-native-feedback.md)。
+Char 的统一气泡展开交互称为**魔法气泡**：会话选择、问卷和审批沿用同一气泡外观。**魔法气泡为默认开启的正式功能，也是所有 Agent 监控插件的标准功能要求。** 插件提供请求内容和可靠的回答通道，宿主负责显示、输入、提交、连续答题续展和交接回退。参考实现覆盖持久 IPC/服务桥接（[Codex Desktop](../integrations/codex-desktop-feedback/README.md)、[Kimi Code](../integrations/kimi/README.md)）、进程内 Promise/waterfall 桥接（[pi](../integrations/pi/README.md)、[DeepSeek Harness](../integrations/deepseek/README.md)）以及同步阻塞式 CLI Hook 桥接（[Claude Code](../integrations/claude/README.md)、[Codex CLI](../integrations/codex/README.md)）；各客户端支持矩阵与边界见[能力清单](plugin-feedback-gaps.md)。完整字段、方法与限额以 [interaction-v1 协议](capability-adapter-protocol.md)为准，产品规则见 [ADR 0011](adr/0011-request-scoped-native-feedback.md) 与 [ADR 0014](adr/0014-standard-magic-bubble-and-blocking-hook-handoff.md)。
 
 ## 1. 先成立原生能力，再开放按钮
 
@@ -14,7 +14,7 @@ Char 的统一气泡展开交互称为**魔法气泡**：会话选择、问卷�
 
 ## 2. 共用宿主气泡，保持一步可达
 
-实验开关默认关闭。有提醒时点击处理当前优先提醒：可靠反馈展开，否则直接进入 Agent。没有提醒且存在多个会话时才展开会话选择；单会话直接进入。插件不要再做独立窗口、额外入口或自行实现会话菜单。
+魔法气泡默认开启（使用者仍可在 **设置 → 注意力与声音 → 魔法气泡** 中关闭；设置 → 集成插件列表会为声明 `feedback` 的插件显示专属气泡图标）。有提醒时点击处理当前优先提醒：可靠反馈展开，否则直接进入 Agent。没有提醒且存在多个会话时才展开会话选择；单会话直接进入。插件不要再做独立窗口、额外入口或自行实现会话菜单。
 
 所有点击气泡衍生的界面使用同一个气泡延展：保留图标与视觉风格，形状过渡为圆角矩形，背景由透明渐变到模糊。内容仅显示当前问题／完整审核主体，底部两个按钮：**进入 Agent、提交**。宿主处理布局、单页题目切换和高度适配，不出现滚动条；完整内容不能放入当前屏幕时进入 Agent，不截断危险命令或授权范围。
 
@@ -84,3 +84,11 @@ endpoint 初始化包括 socket、权限、注册文件、UI 包装；任一步�
 Pi 将选项 label 与 trim 后的补充以空格连接，并以原生 `wasCustom` 答案返回；questionnaire 保留对应一基 index，完全自填使用 Other 的 index。question 的自定义答案按原契约省略 index。关闭窗口仍丢弃全部输入，审批仍只传原生决定。
 
 魔法气泡在展开前仍核验当前请求；起点捕获不阻塞展开，只在进入 Agent 时等待结果。关闭时释放迟到的起点，不将其带入新窗口；回城规则沿用当前设置。透明至模糊过渡和单页完整内容检查继续生效。
+
+## 同步阻塞式 CLI Hook 与 `feedback.handoff` 交接
+
+Claude Code CLI（`PermissionRequest`、`PreToolUse` 的 `AskUserQuestion`）、Codex CLI（`PermissionRequest`）与 Antigravity CLI（`PreToolUse`）通过同步阻塞命令 Hook 等待决策。接入此类通道时必须遵守三条规则：
+
+1. **等待期留在适配器套接字，不占用宿主 RPC 预算**：短生命周期 Hook 子进程连接到常驻适配器的私有 `0600` Unix 流式套接字（可复用 `integrations/native/char_hook_feedback.py`），宿主 `feedback.check` 与 `feedback.submit` 仍是毫秒级普通 RPC。
+2. **内核管道刷新后才确认 `accepted`**：Hook 子进程收到适配器下发的 JSON 后，先写入自身 `stdout` 并完成 `flush()`，再向套接字回传 `{"status":"flushed"}` 确认；管道断裂或子进程提前退出（如终端 `Ctrl+C`）只能记为 `unknown` 或 `canceled`。
+3. **即时交接回退（`feedback.handoff`）**：同步 Hook 阻塞期间，CLI 往往尚未渲染自身的终端确认提示。当使用者点击魔法气泡的 **进入 Agent**、直接切回对应精确 Warp 终端窗格或在设置中关闭魔法气泡时，宿主会调用 `feedback.handoff`（`params: {"nativeID": ...}`），适配器立即通知阻塞中的 Hook 以原生回退输出退出（如空 `stdout` 或 `{"decision":"ask"}`）并将请求置为 `expired`，保证终端切到前台时原生交互提示立即可用。

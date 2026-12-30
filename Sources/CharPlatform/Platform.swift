@@ -81,9 +81,26 @@ public extension ApplicationRuntime {
     private let vscode: any VSCodeControlling
     private let warp: (any WarpControlling)?
     private var plugins = IntegrationPluginStore.builtIns
-    public func configure(plugins: [IntegrationPlugin]) { self.plugins = plugins }
-    private func preciseReturn(for bundleID: String) -> IntegrationPlugin? {
-        plugins.first { $0.returnAdapter != nil && $0.returnAdapter != .application && $0.bundleIdentifier == bundleID }
+    private var preciseTabbitEnabled = true
+    private var preciseVSCodeEnabled = true
+
+    public func configure(
+        plugins: [IntegrationPlugin],
+        preciseTabbit: Bool = true,
+        preciseVSCode: Bool = true
+    ) {
+        self.plugins = plugins
+        self.preciseTabbitEnabled = preciseTabbit
+        self.preciseVSCodeEnabled = preciseVSCode
+    }
+
+    private func preciseReturnAdapter(for bundleID: String) -> IntegrationPlugin.ReturnAdapter? {
+        if let explicit = plugins.first(where: { $0.returnAdapter != nil && $0.returnAdapter != .application && $0.bundleIdentifier == bundleID })?.returnAdapter {
+            return explicit
+        }
+        if bundleID == Self.tabbitBundleID && preciseTabbitEnabled { return .tabbit }
+        if bundleID == Self.vscodeBundleID && preciseVSCodeEnabled { return .vscode }
+        return nil
     }
     private var anchors: [String: Captured] = [:]
 
@@ -140,7 +157,7 @@ public extension ApplicationRuntime {
               source.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
         var captured: Captured = .application(processID: source.processID, bundleID: source.bundleIdentifier)
         var accuracy: AnchorAccuracy = .application
-        switch preciseReturn(for: source.bundleIdentifier)?.returnAdapter {
+        switch preciseReturnAdapter(for: source.bundleIdentifier) {
         case .tabbit:
             if apps.hasUniqueRunningInstance(bundleID: Self.tabbitBundleID),
                let tabID = tabbit.captureActiveTabID(), !tabID.isEmpty {
@@ -163,11 +180,11 @@ public extension ApplicationRuntime {
         guard let captured = anchors[anchor.id], anchor.token == anchor.id else { return false }
         switch captured {
         case let .tabbit(pid, tabID):
-            guard anchor.accuracy == .exact, preciseReturn(for: anchor.bundleIdentifier)?.returnAdapter == .tabbit, anchor.bundleIdentifier == Self.tabbitBundleID,
+            guard anchor.accuracy == .exact, preciseReturnAdapter(for: anchor.bundleIdentifier) == .tabbit, anchor.bundleIdentifier == Self.tabbitBundleID,
                   apps.isRunning(bundleID: Self.tabbitBundleID, processID: pid) else { return false }
             return tabbit.contains(tabID: tabID)
         case let .vscode(pid, token):
-            guard anchor.accuracy == .exact, preciseReturn(for: anchor.bundleIdentifier)?.returnAdapter == .vscode, anchor.bundleIdentifier == Self.vscodeBundleID,
+            guard anchor.accuracy == .exact, preciseReturnAdapter(for: anchor.bundleIdentifier) == .vscode, anchor.bundleIdentifier == Self.vscodeBundleID,
                   apps.isRunning(bundleID: Self.vscodeBundleID, processID: pid) else { return false }
             return vscode.contains(token: token)
         case let .application(pid, bundleID):

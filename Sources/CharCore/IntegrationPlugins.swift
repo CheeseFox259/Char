@@ -14,19 +14,31 @@ public struct IntegrationPlugin: Codable, Identifiable, Equatable, Sendable {
     public var version: String?
     public var clientInterface: ClientInterface?
     public var adapter: AdapterDescriptor?
+    public var bubbleVisualStyle: BubbleVisualStyle?
+    public var author: String?
+    public var summary: String?
+    public var sharedGroup: String?
+    public var setupHint: String?
 
     public init(schemaVersion: Int = 3, id: String, name: String,
                 workEnd: WorkEnd? = nil, bundleIdentifier: String,
                 returnAdapter: ReturnAdapter? = nil, icon: String? = nil,
-                version: String? = nil, clientInterface: ClientInterface? = nil, adapter: AdapterDescriptor? = nil) {
+                version: String? = nil, clientInterface: ClientInterface? = nil, adapter: AdapterDescriptor? = nil,
+                bubbleVisualStyle: BubbleVisualStyle? = nil,
+                author: String? = nil, summary: String? = nil,
+                sharedGroup: String? = nil, setupHint: String? = nil) {
         self.schemaVersion = schemaVersion; self.id = id; self.name = name
         self.workEnd = workEnd; self.bundleIdentifier = bundleIdentifier
         self.returnAdapter = returnAdapter; self.icon = icon
         self.version = version; self.clientInterface = clientInterface; self.adapter = adapter
+        self.bubbleVisualStyle = bubbleVisualStyle
+        self.author = author; self.summary = summary
+        self.sharedGroup = sharedGroup; self.setupHint = setupHint
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, workEnd, bundleIdentifier, returnAdapter, icon, version, clientInterface, adapter
+        case schemaVersion, id, name, workEnd, bundleIdentifier, returnAdapter, icon, version, clientInterface, adapter, bubbleVisualStyle
+        case author, summary, sharedGroup, setupHint
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +55,15 @@ public struct IntegrationPlugin: Codable, Identifiable, Equatable, Sendable {
         self.version = try c.decodeIfPresent(String.self, forKey: .version)
         clientInterface = try c.decodeIfPresent(ClientInterface.self, forKey: .clientInterface)
         adapter = try c.decodeIfPresent(AdapterDescriptor.self, forKey: .adapter)
+        if let rawStyle = (try? c.decodeIfPresent(String.self, forKey: .bubbleVisualStyle)) ?? nil {
+            bubbleVisualStyle = BubbleVisualStyle(rawValue: rawStyle)
+        } else {
+            bubbleVisualStyle = nil
+        }
+        author = try c.decodeIfPresent(String.self, forKey: .author)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
+        setupHint = try c.decodeIfPresent(String.self, forKey: .setupHint)
         schemaVersion = 3
     }
     public func encode(to encoder: Encoder) throws {
@@ -56,6 +77,11 @@ public struct IntegrationPlugin: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(version, forKey: .version)
         try c.encodeIfPresent(clientInterface, forKey: .clientInterface)
         try c.encodeIfPresent(adapter, forKey: .adapter)
+        try c.encodeIfPresent(bubbleVisualStyle, forKey: .bubbleVisualStyle)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(sharedGroup, forKey: .sharedGroup)
+        try c.encodeIfPresent(setupHint, forKey: .setupHint)
     }
 
 }
@@ -66,8 +92,19 @@ public struct IntegrationPluginEntry: Identifiable, Equatable, Sendable {
     public let enabled: Bool
     public let packageURL: URL?
     public let isBuiltIn: Bool
-    public init(plugin: IntegrationPlugin, enabled: Bool, packageURL: URL?, isBuiltIn: Bool) {
+    public let userConfiguration: [String: String]
+    public init(plugin: IntegrationPlugin, enabled: Bool, packageURL: URL?, isBuiltIn: Bool, userConfiguration: [String: String] = [:]) {
         self.plugin = plugin; self.enabled = enabled; self.packageURL = packageURL; self.isBuiltIn = isBuiltIn
+        self.userConfiguration = userConfiguration
+    }
+    public var effectiveConfiguration: [String: String] {
+        var merged: [String: String] = [:]
+        for field in plugin.adapter?.configSchema ?? [] {
+            if let value = field.defaultValue { merged[field.key] = value }
+        }
+        for (key, value) in plugin.adapter?.configuration ?? [:] { merged[key] = value }
+        for (key, value) in userConfiguration { merged[key] = value }
+        return merged
     }
 }
 
@@ -88,11 +125,17 @@ public enum IntegrationPluginError: Error, Equatable, CustomStringConvertible {
 public final class IntegrationPluginStore {
     public let directory: URL
     public private(set) var entries: [IntegrationPluginEntry] = []
+    /// Captures enabled states of retired legacy `builtin.source.*` entries pruned during upgrade migration.
+    public private(set) var migratedLegacySourceStates: [String: Bool] = [:]
+    public static let retiredBuiltInSourceIDs: Set<String> = [
+        "builtin.source.tabbit", "builtin.source.vscode", "builtin.source.wechat"
+    ]
     private struct Record: Codable {
         var plugin: IntegrationPlugin
         var enabled: Bool
         var packageName: String?
         var isBuiltIn: Bool
+        var userConfiguration: [String: String]?
     }
     private struct Registry: Codable {
         var schemaVersion = 3
@@ -133,17 +176,35 @@ public final class IntegrationPluginStore {
         var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         guard object["schemaVersion"] as? Int == 3 else { throw IntegrationPluginError.invalid("registry version") }
         var changed = false
-        if var records = object["records"] as? [[String: Any]] {
-            for index in records.indices where records[index]["isBuiltIn"] as? Bool == true {
-                guard let stored = records[index]["plugin"] as? [String: Any],
-                      let current = defaults.first(where: { $0.id == stored["id"] as? String }) else { continue }
-                let currentObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))
-                if !NSDictionary(dictionary: stored).isEqual(currentObject) {
-                    records[index]["plugin"] = currentObject
+        if let records = object["records"] as? [[String: Any]] {
+            var prunedRecords: [[String: Any]] = []
+            for var rec in records {
+                let isBuiltIn = rec["isBuiltIn"] as? Bool == true
+                let stored = rec["plugin"] as? [String: Any]
+                let storedID = stored?["id"] as? String ?? ""
+                if isBuiltIn, Self.retiredBuiltInSourceIDs.contains(storedID) {
+                    migratedLegacySourceStates[storedID] = (rec["enabled"] as? Bool) ?? true
                     changed = true
+                    continue
                 }
+                if isBuiltIn, let stored, let current = defaults.first(where: { $0.id == storedID }) {
+                    let currentObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))
+                    if !NSDictionary(dictionary: stored).isEqual(currentObject) {
+                        rec["plugin"] = currentObject
+                        changed = true
+                    }
+                }
+                prunedRecords.append(rec)
             }
-            object["records"] = records
+            object["records"] = prunedRecords
+        }
+        if var tombstones = object["tombstones"] as? [String] {
+            let filtered = tombstones.filter { !Self.retiredBuiltInSourceIDs.contains($0) }
+            if filtered.count != tombstones.count {
+                tombstones = filtered
+                object["tombstones"] = tombstones
+                changed = true
+            }
         }
         let candidate = try JSONDecoder().decode(Registry.self, from: JSONSerialization.data(withJSONObject: object))
         try validate(candidate)
@@ -153,29 +214,82 @@ public final class IntegrationPluginStore {
 
     @discardableResult public func importPackage(at url: URL, replacingExisting: Bool = false) throws -> IntegrationPluginEntry {
         try reload()
-        let plugin = try loadPackage(url)
-        let old = registry.records.first { $0.plugin.id == plugin.id }
-        guard replacingExisting || old == nil else {
-            throw IntegrationPluginError.duplicateID(plugin.id)
-        }
-        var candidate = registry
-        candidate.records.removeAll { $0.plugin.id == plugin.id }
-        let packageName = UUID().uuidString + ".charintegration"
-        candidate.records.append(Record(plugin: plugin, enabled: old?.enabled ?? true, packageName: packageName, isBuiltIn: false))
-        candidate.tombstones.remove(plugin.id)
-        // Check conflicts before copying anything into the installed catalog.
-        try validateRecords(candidate)
-        let destination = packagesURL.appendingPathComponent(packageName, isDirectory: true)
         do {
-            try fm.copyItem(at: url, to: destination)
-            _ = try loadPackage(destination)
-            try commit(candidate)
-            if let previous = old?.packageName { try? fm.removeItem(at: packagesURL.appendingPathComponent(previous)) }
-        } catch {
-            try? fm.removeItem(at: destination)
-            throw error
+            return try PackageArchiveIO.withPreparedRoot(
+                at: url,
+                maxBytes: 8 * 1024 * 1024,
+                maxEntries: 512,
+                markerFile: "manifest.json"
+            ) { preparedRoot in
+                let plugin = try loadPackage(preparedRoot)
+                let old = registry.records.first { $0.plugin.id == plugin.id }
+                guard replacingExisting || old == nil else {
+                    throw IntegrationPluginError.duplicateID(plugin.id)
+                }
+                var candidate = registry
+                candidate.records.removeAll { $0.plugin.id == plugin.id }
+                let packageName = UUID().uuidString + ".charintegration"
+                let allowedKeys = Set(plugin.adapter?.configSchema?.map(\.key) ?? [])
+                let retainedConfig = old?.userConfiguration?.filter { allowedKeys.contains($0.key) }
+                candidate.records.append(Record(plugin: plugin, enabled: old?.enabled ?? true, packageName: packageName, isBuiltIn: false, userConfiguration: retainedConfig?.isEmpty == true ? nil : retainedConfig))
+                candidate.tombstones.remove(plugin.id)
+                // Check conflicts before copying anything into the installed catalog.
+                try validateRecords(candidate)
+                let destination = packagesURL.appendingPathComponent(packageName, isDirectory: true)
+                do {
+                    try fm.copyItem(at: preparedRoot, to: destination)
+                    _ = try loadPackage(destination)
+                    try commit(candidate)
+                    if let previous = old?.packageName { try? fm.removeItem(at: packagesURL.appendingPathComponent(previous)) }
+                } catch {
+                    try? fm.removeItem(at: destination)
+                    throw error
+                }
+                return entries.first { $0.id == plugin.id }!
+            }
+        } catch let error as PackageArchiveError {
+            throw IntegrationPluginError.invalid(error.reason)
         }
-        return entries.first { $0.id == plugin.id }!
+    }
+
+    public static func validatePackage(at url: URL) throws -> IntegrationPlugin {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("char-plugin-validate-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = try IntegrationPluginStore(directory: temporary)
+        for entry in store.entries { try store.setEnabled(false, for: entry.id) }
+        return try store.importPackage(at: url, replacingExisting: true).plugin
+    }
+
+    public func exportPackage(id: String, to destinationZip: URL, fallbackPackageURL: URL? = nil) throws {
+        try reload()
+        guard let entry = entries.first(where: { $0.id == id }),
+              let pkgURL = entry.packageURL ?? fallbackPackageURL else {
+            throw IntegrationPluginError.notFound(id)
+        }
+        let stagingParent = fm.temporaryDirectory.appendingPathComponent("char-plugin-export-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stagingParent, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stagingParent) }
+        let cleanSlug = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "-", options: .regularExpression)
+        let namedDir = stagingParent.appendingPathComponent("\(cleanSlug).charintegration", isDirectory: true)
+        try fm.copyItem(at: pkgURL, to: namedDir)
+        do {
+            try PackageArchiveIO.createZip(from: namedDir, to: destinationZip)
+        } catch let error as PackageArchiveError {
+            throw IntegrationPluginError.invalid(error.reason)
+        }
+    }
+
+    public func shouldRetainSharedIntegration(whenRemoving id: String) -> Bool {
+        guard let target = entries.first(where: { $0.id == id }) else { return false }
+        if let group = target.plugin.sharedGroup, !group.isEmpty {
+            return entries.contains { $0.id != id && $0.enabled && $0.plugin.sharedGroup == group }
+        }
+        if let end = target.plugin.workEnd, [.kimiCLI, .kimiDesktop].contains(end) {
+            return entries.contains {
+                $0.id != id && $0.enabled && ($0.plugin.sharedGroup == "com.kimi.code" || [.kimiCLI, .kimiDesktop].contains($0.plugin.workEnd))
+            }
+        }
+        return false
     }
 
     public func setEnabled(_ enabled: Bool, for id: String) throws {
@@ -185,6 +299,18 @@ public final class IntegrationPluginStore {
             throw IntegrationPluginError.notFound(id)
         }
         candidate.records[index].enabled = enabled
+        try commit(candidate)
+    }
+
+    public func setConfiguration(_ values: [String: String], for id: String) throws {
+        try reload()
+        var candidate = registry
+        guard let index = candidate.records.firstIndex(where: { $0.plugin.id == id }) else {
+            throw IntegrationPluginError.notFound(id)
+        }
+        let cleaned = values.filter { !$0.value.isEmpty }
+        try Self.validateUserConfiguration(cleaned, schema: candidate.records[index].plugin.adapter?.configSchema)
+        candidate.records[index].userConfiguration = cleaned.isEmpty ? nil : cleaned
         try commit(candidate)
     }
 
@@ -228,7 +354,8 @@ public final class IntegrationPluginStore {
             IntegrationPluginEntry(plugin: $0.plugin, enabled: $0.enabled,
                 packageURL: $0.packageName.map { packagesURL.appendingPathComponent($0, isDirectory: true) }
                     ?? ($0.isBuiltIn ? bundledPackageURLs[$0.plugin.id] : nil),
-                isBuiltIn: $0.isBuiltIn)
+                isBuiltIn: $0.isBuiltIn,
+                userConfiguration: $0.userConfiguration ?? [:])
         }
     }
 
@@ -244,6 +371,9 @@ public final class IntegrationPluginStore {
         var ids = Set<String>(); var enabledEnds = Set<WorkEnd>(); var enabledPreciseBundles = Set<String>()
         for record in candidate.records {
             try validateManifest(record.plugin)
+            if let userConfig = record.userConfiguration {
+                try Self.validateUserConfiguration(userConfig, schema: record.plugin.adapter?.configSchema)
+            }
             guard ids.insert(record.plugin.id).inserted else { throw IntegrationPluginError.duplicateID(record.plugin.id) }
             if record.enabled, (record.plugin.returnAdapter != nil && record.plugin.returnAdapter != .application) || record.plugin.adapter?.capabilities.contains(.origin) == true {
                 guard enabledPreciseBundles.insert(record.plugin.bundleIdentifier).inserted else {
@@ -300,10 +430,46 @@ public final class IntegrationPluginStore {
                    (plugin.workEnd != nil && adapter.capabilities.contains(.monitor))) else {
                 throw IntegrationPluginError.invalid("adapter protocol, entrypoint or monitor identity")
             }
+            if let schema = adapter.configSchema {
+                guard schema.count <= 16 else { throw IntegrationPluginError.invalid("configSchema exceeds 16 fields") }
+                var keys = Set<String>()
+                for field in schema {
+                    guard field.key.range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil,
+                          keys.insert(field.key).inserted,
+                          !field.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          field.title.count <= 80 else {
+                        throw IntegrationPluginError.invalid("invalid configSchema field key or title")
+                    }
+                    if field.kind == .choice {
+                        guard let options = field.options, !options.isEmpty, options.count <= 24,
+                              options.allSatisfy({ !$0.isEmpty && $0.count <= 120 }),
+                              field.defaultValue == nil || options.contains(field.defaultValue!) else {
+                            throw IntegrationPluginError.invalid("choice configSchema field requires valid options")
+                        }
+                    } else if field.kind == .boolean, let def = field.defaultValue {
+                        guard ["true", "false"].contains(def) else {
+                            throw IntegrationPluginError.invalid("boolean configSchema defaultValue must be true or false")
+                        }
+                    }
+                }
+            }
         }
         if let icon = plugin.icon {
             guard !icon.isEmpty, !icon.hasPrefix("/"), icon.split(separator: "/").allSatisfy({ $0 != "." && $0 != ".." }),
                   icon.lowercased().hasSuffix(".png") else { throw IntegrationPluginError.invalid("relative PNG icon path") }
+        }
+        if let author = plugin.author, author.count > 80 {
+            throw IntegrationPluginError.invalid("author exceeds 80 characters")
+        }
+        if let summary = plugin.summary, summary.count > 240 {
+            throw IntegrationPluginError.invalid("summary exceeds 240 characters")
+        }
+        if let sharedGroup = plugin.sharedGroup,
+           sharedGroup.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", options: .regularExpression) == nil {
+            throw IntegrationPluginError.invalid("invalid sharedGroup identifier")
+        }
+        if let setupHint = plugin.setupHint, setupHint.count > 300 {
+            throw IntegrationPluginError.invalid("setupHint exceeds 300 characters")
         }
     }
 
@@ -344,6 +510,29 @@ public final class IntegrationPluginStore {
         return plugin
     }
 
+    private static func validateUserConfiguration(_ values: [String: String], schema: [PluginConfigField]?) throws {
+        guard values.count <= 64,
+              let encoded = try? JSONEncoder().encode(values),
+              encoded.count <= 16 * 1024 else {
+            throw IntegrationPluginError.invalid("plugin configuration exceeds bounds")
+        }
+        let schemaByKey = Dictionary(uniqueKeysWithValues: (schema ?? []).map { ($0.key, $0) })
+        for (key, value) in values {
+            guard key.range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil,
+                  value.utf8.count <= 4096 else {
+                throw IntegrationPluginError.invalid("invalid plugin configuration key or value")
+            }
+            if let field = schemaByKey[key] {
+                if field.kind == .boolean && !["true", "false"].contains(value) {
+                    throw IntegrationPluginError.invalid("boolean configuration value must be true or false")
+                }
+                if field.kind == .choice, let options = field.options, !options.contains(value) {
+                    throw IntegrationPluginError.invalid("choice configuration value not in allowed options")
+                }
+            }
+        }
+    }
+
     public static let builtIns: [IntegrationPlugin] = [
         (.claudeCode, "Claude Code", "dev.warp.Warp-Stable"),
         (.codexCLI, "Codex CLI", "dev.warp.Warp-Stable"),
@@ -354,9 +543,5 @@ public final class IntegrationPluginStore {
         (.pi, "pi", "dev.warp.Warp-Stable")
     ].map { end, name, bundle in
         IntegrationPlugin(id: "builtin.agent.\(end.rawValue)", name: name, workEnd: end, bundleIdentifier: bundle)
-    } + [
-        IntegrationPlugin(id: "builtin.source.tabbit", name: "Tabbit", bundleIdentifier: "com.tabbit-ai.Tabbit", returnAdapter: .tabbit),
-        IntegrationPlugin(id: "builtin.source.vscode", name: "VS Code", bundleIdentifier: "com.microsoft.VSCode", returnAdapter: .vscode),
-        IntegrationPlugin(id: "builtin.source.wechat", name: "WeChat", bundleIdentifier: "com.tencent.xinWeChat", returnAdapter: .application)
-    ]
+    }
 }

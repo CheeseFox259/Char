@@ -9,10 +9,10 @@ import CharPlatform
     defer { try? fm.removeItem(at: root) }
     let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let package = root.appendingPathComponent("fixture.charpet")
-    let generator = Process(); generator.executableURL = URL(fileURLWithPath: "/usr/bin/env"); generator.arguments = ["python3",project.appendingPathComponent("scripts/make-appearance-fixture.py").path,package.path]
+    let generator = Process(); generator.executableURL = URL(fileURLWithPath: "/usr/bin/env"); generator.arguments = ["python3",project.appendingPathComponent("scripts/make-appearance-fixture.py").path,"--schema-version","2",package.path]
     try generator.run(); generator.waitUntilExit(); assert(generator.terminationStatus == 0)
     let manifest = try PetSkinStore.validatePackage(at: package)
-    assert(manifest.schemaVersion == 2 && manifest.features?.script == "behavior.js")
+    assert(manifest.schemaVersion == 3 && manifest.modules.behavior?.script == "behavior.js")
     let store = try PetSkinStore(directory: root.appendingPathComponent("store"))
     try store.importPackage(at: package); try store.select(id: manifest.id)
     let day = store.image(clip: "idle",elapsed: 0,placement: "desktop")!
@@ -56,8 +56,8 @@ import CharPlatform
     pooled["features"] = pooledFeatures
     try JSONSerialization.data(withJSONObject: pooled).write(to: jsonURL)
     let pooledManifest = try PetSkinStore.validatePackage(at: package)
-    assert(pooledManifest.features?.sounds?["interaction"]?.paths == ["tone.wav"])
-    assert(pooledManifest.features?.edgeBoundary?.width == 1.3)
+    assert(pooledManifest.modules.sounds?.sounds?["interaction"]?.paths == ["tone.wav"])
+    assert(pooledManifest.modules.effects?.edgeBoundary?.width == 1.3)
     try original.write(to: jsonURL)
     try rejects { var f = $0["features"] as! [String:Any]; f["sounds"] = ["bad":["file":"tone.wav","files":["tone.wav"]]]; $0["features"] = f }
     try rejects { var f = $0["features"] as! [String:Any]; f["sounds"] = ["bad":["files":[]]]; $0["features"] = f }

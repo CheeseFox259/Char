@@ -1,6 +1,6 @@
 # 能力插件开发指南
 
-**开发入口：`examples/integrations/AGENTS.md`。** 使用者给出软件、CLI/Desktop 和希望实现的行为即可。开发者用 Char 仓库作 SDK，交付独立 `.charintegration`，新增工作端无需修改或重新编译 Char。普通应用级回城已有内置实现。
+**开发入口：`examples/integrations/AGENTS.md`。** 使用者给出软件、CLI/Desktop 和希望实现的行为即可。开发者用 Char 仓库作 SDK，交付独立 `.charintegration` 目录或 `.charintegration.zip` 压缩包，新增工作端无需修改或重新编译 Char。仓库内置官方零依赖单文件 SDK（[char_plugin_sdk.py](../integrations/sdk/char_plugin_sdk.py) 与 [char_plugin_sdk.mjs](../integrations/sdk/char_plugin_sdk.mjs)）及四类场景脚手架模板，大幅降低协议与魔法气泡接入样板代码。**魔法气泡（就地反馈 `feedback`）已作为正式默认功能纳入所有 Agent 监控插件的标准功能要求**：凡客户端具备可核验的原生提问、短回复或审批接口，均须一并实现；普通应用级回城已有内置实现。
 
 ## 按问题直接查契约
 
@@ -9,7 +9,7 @@
 | 从哪里开始、CLI/Desktop 如何建包 | 本文第1–3节；无需读历史架构文档 |
 | 字段、运行时、配置类型、更新规则 | [集成格式](integration-plugin-format.md) |
 | 请求参数、事件、超时、起点 token | 本文第4节及[完整协议](capability-adapter-protocol.md) |
-| 气泡展开、问卷、短回复与权限如何接入 | [就地反馈指南](plugin-inline-feedback.md)；[现有插件缺口](plugin-feedback-gaps.md) |
+| 魔法气泡（标准要求）：问卷、短回复、审批与阻塞 Hook 交接如何接入 | 本文第4节、[魔法气泡接入指南](plugin-inline-feedback.md)；[现有插件能力与缺口](plugin-feedback-gaps.md) |
 | 图标身份与资源取得 | [图标获取](plugin-icon-sourcing.md) |
 | 怎样控制常驻开销、CPU/内存/延迟预算 | [性能要求](plugin-performance.md) |
 | 怎样证明实现可交付 | [基本验收](plugin-basic-acceptance.md)的适用能力分支 |
@@ -40,24 +40,26 @@ CHAR_SDK_ROOT="/path/to/Char"
 CHAR_PLUGIN_WORKSPACE="$CHAR_SDK_ROOT/integrations/sample"
 mkdir -p "$CHAR_PLUGIN_WORKSPACE/packages" "$CHAR_PLUGIN_WORKSPACE/fixtures"
 
-# CLI：bundle 是终端应用；此例选 Warp。换终端需查证真实 bundle。
+# CLI：--template cli-hook 自动捆绑单文件 SDK 并生成 Hook 合并安装器 + 阻塞式魔法气泡交接骨架，--zip 同时产出 .charintegration.zip
 python3 "$CHAR_SDK_ROOT/scripts/new-capability-plugin.py" \
   "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration" \
   --id studio.sample.cli --name "Sample CLI" \
   --bundle dev.warp.Warp-Stable --work-end studio.sample.cli \
-  --interface cli --capabilities monitor,visit,lifecycle
+  --interface cli --template cli-hook --zip
 
-# Desktop：com.example.Sample 仅占位，交付时必须替换为真实客户端 bundle。
+# Desktop：支持 --template skeleton | cli-hook | http-daemon | in-process-socket
 python3 "$CHAR_SDK_ROOT/scripts/new-capability-plugin.py" \
   "$CHAR_PLUGIN_WORKSPACE/packages/sample-desktop.charintegration" \
   --id studio.sample.desktop --name "Sample Desktop" \
   --bundle com.example.Sample --work-end studio.sample.desktop \
-  --interface desktop --capabilities monitor,visit,lifecycle
+  --interface desktop --template http-daemon --zip
 
 swift run --package-path "$CHAR_SDK_ROOT" char-package-check integration \
-  "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration"
+  "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration.zip"
 swift run --package-path "$CHAR_SDK_ROOT" char-plugin-check inspect \
-  "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration"
+  "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration.zip"
+swift run --package-path "$CHAR_SDK_ROOT" char-plugin-check feedback-check \
+  "$CHAR_PLUGIN_WORKSPACE/packages/sample-cli.charintegration.zip"
 ```
 
 工具不覆盖已有目录；续开发用已有源码，每次从源码重新生成包。骨架只实现 hello/inspect，inspect 为 notInstalled，其他方法明确失败。**VALID / PROTOCOL VALID 不代表监控已实现。** 不监控时省略 work-end；仅实现具体界面准确回城时可选择 origin；不需要同时声明四种能力。
@@ -72,6 +74,7 @@ swift run --package-path "$CHAR_SDK_ROOT" char-plugin-check inspect \
 | CLI | 根会话 ID、终端、tmux 使用方式、Hook 环境白名单 | 用真实调用形状的去敏样本；无 tmux / 有 tmux 分别测试 |
 | Desktop | 根会话 ID、窗口/会话 API、事件根和加载入口 | 确认本地插件发现/启用机制；不要假定与 CLI 完全相同 |
 | monitor | 原生事件/API或结构化日志，根/子会话区别 | 每个信号有可信字段契约或样本；未实测原生类别写待验证 |
+| **feedback（魔法气泡，Agent 插件标准必查）** | 原生审批、单选/多选问卷、补充文字或短回复的请求身份、答案提交 API 与确定性接收回执；CLI 同步阻塞 Hook 的放行/回退输出 | 逐类核对能否把答案送回原请求并确认回执；不可回答或无回执的类别必须在 `facts.md` 写明技术原因并退回普通停顿跳转 |
 | visit / origin | 对象身份、聚焦 API、活跃/存活查询 | 同应用两窗口/会话间确认到达，查询失败分开处理 |
 | lifecycle | 客户端插件发现→注册/启用→加载流程、所属记录 | 临时配置根里客户端能发现并列出扩展，而非只检查文件存在 |
 
@@ -91,6 +94,7 @@ CLI/Desktop 分开包、唯一 id/workEnd、各自 clientInterface；共用源�
 | --- | --- | --- |
 | 所有适配器包 | hello、只读 inspect | notInstalled / unavailable 并说明具体缺项 |
 | monitor | start、stop、v1 事件推送 | 只声明已证实信号；不发布猜测事件 |
+| **feedback（魔法气泡，标准能力）** | `hello` 协商 `interaction-v1` 与 `feedbackKinds`、推送 `feedback` 帧、`feedback.check`、`feedback.submit`（及阻塞 Hook 的 `feedback.handoff`） | 仅声明有真实答案回传+接收回执的类别；客户端完全无原生回传接口时省略 `feedback` 并在 `facts.md` 记明缺口，严禁模拟按键或建影子会话 |
 | visit | nativeID→对象聚焦→确认 | 激活应用返回 fallback，失败 unavailable |
 | origin | capture、check、focus、release | 无具体来源对象则拒绝 capture 或省略 origin，宿主退回应用级锚点 |
 | lifecycle | install、update、uninstall | 先临时目录验证；只有显式操作才改客户端配置 |
@@ -116,17 +120,17 @@ CLI/Desktop 分开包、唯一 id/workEnd、各自 clientInterface；共用源�
 
 ## 4. 直接可用的协议参考
 
-实验反馈与自动已查看使用可选 `interaction-v1` 扩展，完整字段、能力协商和接收条件见[适配器协议](capability-adapter-protocol.md#可选交互扩展-interaction-v1)。按实际原生类别声明 `feedbackKinds`；不能核验已有请求或接收结果时仅保留原生跳转。不要把开发反馈 fixture 当作客户端接入证明。
+**魔法气泡（就地反馈）与自动已查看使用 `interaction-v1` 协议扩展**，完整字段、能力协商和接收条件见[适配器协议](capability-adapter-protocol.md#交互扩展-interaction-v1)与[魔法气泡接入指南](plugin-inline-feedback.md)。Agent 插件按实际核验通过的原生类别声明 `feedbackKinds`；不能核验已有请求或接收结果时仅保留原生跳转，绝不把开发反馈 fixture 当作客户端接入证明。
 
 包入口的当前工作目录是安装后的包根。环境提供 `CHAR_PLUGIN_ID`、`CHAR_PLUGIN_VERSION`、`CHAR_PLUGIN_DIRECTORY`、`CHAR_WORK_END`、`CHAR_PLUGIN_CONFIG`（字符串字典 JSON）、`CHAR_SUPPORT_DIRECTORY`、`CHAR_HOOK_BINARY`、`CHAR_HOOK_EVENTS`、`CHAR_NATIVE_ROOT`、HOME/PATH。不要假定终端里的额外环境一定会由 App 或客户端 Hook 转发；需要的可变配置由清单 configuration 提供并检查。
 
 stdin/stdout 是 UTF-8 JSON Lines，每行一个 version=1 帧，整数版本、字符串请求 id，响应按 id 匹配。stdout 只有协议；stderr 用于开发诊断（产品宿主丢弃它，用户可见错误放 inspect.detail / error）。异步请求按 ID 应答，资源操作保证顺序。未知方法错误，start/stop/release 幂等，EOF/SIGTERM 取消订阅、排空必要在途操作并退出。
 
-**握手/自检：**
+**握手/自检（含 `interaction-v1` 魔法气泡协商）：**
 
 ```json
 {"version":1,"id":"h1","method":"hello","params":{}}
-{"version":1,"id":"h1","result":{"protocolVersion":1}}
+{"version":1,"id":"h1","result":{"protocolVersion":1,"extensions":["interaction-v1"],"feedbackKinds":["approval","questionnaire"]}}
 {"version":1,"id":"i1","method":"inspect","params":{}}
 {"version":1,"id":"i1","result":{"status":"notInstalled","detail":"Client extension has not been installed."}}
 ```
@@ -141,6 +145,23 @@ inspect 的 status 只能 ready / notInstalled / reloadRequired / unavailable。
 ```
 
 state=running/stopped/closed；stopped 必带 question/approval/turnEnded/failure/rateLimit/contextExhausted/unclassified 之一。nativeID 非空、最终长度≤1024（**包括自加前缀**）；添加命名空间不能破坏限制，也不要截断稳定 ID 导致碰撞。时间来自真实事件，优先保留毫秒。target 可含 processID、tmuxPaneID、sourcePath；bundle 由宿主按清单覆盖。子会话标记 isChild=true，不用字段是否存在替代值判断。
+
+**魔法气泡（`feedback` 标准能力）：** 当根会话因可回答的提问、短回复或审批停下时，推送与本次停顿 `timestamp` 完全一致的 `stoppedAt` 反馈帧，并处理 `feedback.check`、`feedback.submit` 与 `feedback.handoff`：
+
+```json
+{"version":1,"feedback":{"workEnd":"studio.sample.cli","nativeID":"root-session-1","requestID":"perm-42","revision":"rev-1","stoppedAt":"2026-10-06T08:00:01.456Z","kind":"approval","title":"Sample CLI · Bash","detail":"npm test","questions":[{"id":"decision","prompt":"允许执行以下命令？","options":[{"id":"allow","title":"允许本次执行","detail":""},{"id":"deny","title":"拒绝","detail":""}],"multiple":false,"required":true,"allowsText":false,"defaults":[]}]}}
+{"version":1,"id":"fc1","method":"feedback.check","params":{"nativeID":"root-session-1","requestID":"perm-42","revision":"rev-1"}}
+{"version":1,"id":"fc1","result":{"requestID":"perm-42","revision":"rev-1","valid":true}}
+{"version":1,"id":"fs1","method":"feedback.submit","params":{"nativeID":"root-session-1","requestID":"perm-42","revision":"rev-1","submissionID":"sub-1","answers":{"decision":{"selected":["allow"]}}}}
+{"version":1,"id":"fs1","result":{"requestID":"perm-42","revision":"rev-1","submissionID":"sub-1","status":"accepted"}}
+{"version":1,"id":"fh1","method":"feedback.handoff","params":{"nativeID":"root-session-1"}}
+{"version":1,"id":"fh1","result":{}}
+```
+
+常用的两类原生反馈桥接模式：
+
+1. **持久进程内扩展 / 本地协议服务（Desktop 或可扩展 TUI）**：如进程内 UI Promise/waterfall 拦截（参考 `integrations/pi/`、`integrations/deepseek/`）或客户端官方本地 REST/IPC 服务（参考 `integrations/kimi/`、`integrations/codex-desktop-feedback/`）。保留客户端原生界面卡片同时可用，由原生 Promise 解决、会话事件追加或服务确定性状态码确认 `accepted`；若用户先在原生界面作答，立即置为 `externallyAnswered` 并使 `feedback.check` 返回 `valid:false`。
+2. **同步阻塞命令 Hook（CLI `PermissionRequest` / `PreToolUse`）**：Python 插件可直接复用 `integrations/native/char_hook_feedback.py`（`HookFeedbackBroker` + `hook_exchange`）。短生命周期 Hook 连接到常驻适配器的私有 `0600` Unix 流式套接字等待（不占用宿主 3 秒 RPC 预算）；提交时仅在 Hook 子进程完成 `stdout.flush()` 并回传 `{"status":"flushed"}` 后才返回 `accepted`；当用户点击“进入 Agent”、直接聚焦原 Warp 终端或关闭魔法气泡开关时，宿主发送 `feedback.handoff`，适配器立即通知 Hook 以原生回退输出退出（如空 stdout 或 `{"decision":"ask"}`），让终端即刻渲染原生交互提示。
 
 **导航和回城：**
 
@@ -170,10 +191,11 @@ focus params 同 check，返回 outcome；release params 仅 token、成功 resu
 | 1 | 工作目录、facts、能力矩阵、hello/inspect 骨架 | 身份真实、范围明确、工具能给出有效协议响应 |
 | 2 | 可信字段/去敏样本→事件转换→采集器快测 | 根/子、两端分流正确；无正文或凭证落盘；无 TUI 输出；并发 Hook 不写坏行 |
 | 3 | 临时 HOME/配置根维护测试 | 发现/启用路径可说明；幂等、版本检查、备份、失败恢复、不误删；两包共存与两种卸载顺序 |
-| 4 | 导航/起点隔离测试 | 不同窗口/会话不会误报 exact；对象关闭、PID 错误、查询失败、旧 token 都有正确结果 |
-| 5 | 从唯一源码生成交付包，生产工具测试 | 包校验、inspect、回放及实际适配器 start/stop 通过；退出无残留 |
-| 6 | 成本与交付 | 基本验收通过，主动交付测试包、成本记录及用户GUI验收步骤 |
-| 7 | 用户真实验收 | 用户完成客户端发现/启用→重载→自然事件→气泡→点击→回城→热禁用/更新/删除并回报；开发者据结果修复并更新状态 |
+| 4 | 魔法气泡（`feedback`）隔离契约快测 | 请求身份与 `stoppedAt` 对齐、`feedback.check` 实时核验、`feedback.submit` 单次幂等与回执确认、外部处理/`feedback.handoff` 立即释放回退 |
+| 5 | 导航/起点隔离测试 | 不同窗口/会话不会误报 exact；对象关闭、PID 错误、查询失败、旧 token 都有正确结果 |
+| 6 | 从唯一源码生成交付包，生产工具测试 | 包校验、inspect、回放及实际适配器 start/stop 通过；退出无残留 |
+| 7 | 成本与交付 | 基本验收通过，主动交付测试包、成本记录及含魔法气泡步骤的用户GUI验收说明 |
+| 8 | 用户真实验收 | 用户完成客户端发现/启用→重载→自然事件→魔法气泡就地提交与“进入 Agent”交接→回城→热禁用/更新/删除并回报；开发者据结果修复并更新状态 |
 
 按[基本验收的执行策略](plugin-basic-acceptance.md#执行策略快测按需检查用户验收)先跑最小进程往返、退出和临时目录清理，再扩展对应机制测试。调试中只跑失败组，最终生成包检查一次；已通过且实现未变的证据复用。超时后的强杀记为失败，不能当清理通过。tmux 用临时独立 server，测试结束前验证实际 pane；测试中应用激活、用户配置写入与模型请求需要明确区分。宿主回放只验证解码和路由，不执行客户端采集器，也不能证明原生 Hook 被加载。
 

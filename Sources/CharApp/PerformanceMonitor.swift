@@ -65,23 +65,36 @@ struct PerformanceRow: Identifiable {
 
 extension CompanionRuntime {
     func performanceTargets() -> [PerformanceTarget] {
-        var targets = [PerformanceTarget(id: "host",title: "Char",kind: "host",processID: ProcessInfo.processInfo.processIdentifier)]
-        targets.append(PerformanceTarget(id: "skin/"+selectedSkinID,title: skinStore?.selectedSkin.name ?? "Char",kind: "appearance",processID: appearanceScript?.processID))
+        var targets = [PerformanceTarget(id: "host", title: "Char", kind: "host", processID: ProcessInfo.processInfo.processIdentifier)]
+        let resolved = resolvedAppearance
+        let activePackageIDs = resolved.activePackageIDs.isEmpty ? [PetSkinStore.defaultID] : resolved.activePackageIDs.sorted()
+        let scriptOwnerID = resolved.behavior.script?.packageID
+        let petOwnerID = resolved.pet.packageID
+
+        for pkgID in activePackageIDs {
+            let title = skinStore?.skins.first(where: { $0.id == pkgID })?.name ?? "Char"
+            let pid = (pkgID == scriptOwnerID) ? appearanceScript?.processID : nil
+            targets.append(PerformanceTarget(id: "skin/" + pkgID, title: title, kind: "appearance", processID: pid))
+        }
+
         let processes = capabilityHost?.runningPluginProcesses ?? [:]
         for entry in pluginEntries.filter(\.enabled).sorted(by: { $0.plugin.name < $1.plugin.name }) {
-            targets.append(PerformanceTarget(id: "plugin/"+entry.id,title: entry.plugin.name,kind: "adapter",processID: processes[entry.id]))
+            targets.append(PerformanceTarget(id: "plugin/" + entry.id, title: entry.plugin.name, kind: "adapter", processID: processes[entry.id]))
         }
         for index in targets.indices {
-            let usage = interfaceImages.usage(owner:targets[index].id)
+            let usage = interfaceImages.usage(owner: targets[index].id)
             targets[index].imageCacheBytes = usage.bytes
             targets[index].sharedImageCacheBytes = usage.shared
             if targets[index].kind == "host" {
-                targets[index].imageCacheBytes = interfaceImages.bytes+(skinStore?.cachedImageBytes ?? 0)+(panel?.surface.pet.petArtworkCacheBytes ?? 0)
-                targets[index].sharedImageCacheBytes = interfaceImages.sharedBytes+(skinStore?.sharedImageCacheBytes ?? 0)
+                targets[index].imageCacheBytes = interfaceImages.bytes + (skinStore?.cachedImageBytes ?? 0) + (panel?.surface.pet.petArtworkCacheBytes ?? 0)
+                targets[index].sharedImageCacheBytes = interfaceImages.sharedBytes + (skinStore?.sharedImageCacheBytes ?? 0)
             }
             if targets[index].kind == "appearance" {
-                let shape = skinStore?.imageCacheUsage(for:selectedSkinID) ?? usage
-                targets[index].imageCacheBytes = shape.bytes+(panel?.surface.pet.petArtworkCacheBytes ?? 0); targets[index].sharedImageCacheBytes = shape.shared
+                let pkgID = String(targets[index].id.dropFirst("skin/".count))
+                let shape = skinStore?.imageCacheUsage(for: pkgID) ?? usage
+                let compositeBytes = (pkgID == petOwnerID) ? (panel?.surface.pet.petArtworkCacheBytes ?? 0) : 0
+                targets[index].imageCacheBytes = shape.bytes + compositeBytes
+                targets[index].sharedImageCacheBytes = shape.shared
             }
         }
         return targets

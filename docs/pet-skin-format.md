@@ -1,74 +1,68 @@
-# Char 形象包格式
+# Char 形象与模块包格式（schemaVersion 3）
 
-A `.charpet` is a local directory containing manifest and referenced resources. All packages use schemaVersion 2. Optional capabilities, including scripts, audio, themes and tracking, are described in the [appearance API](appearance-api.md). Settings imports and immediately selects the package; selection survives restart. Deleting the selected custom pet restores the built-in `char.default`.
+`.charpet` 是包含 `manifest.json` 与所引用资源的目录（或免解压 `.charpet.zip` 压缩包）。当前统一格式为 **`schemaVersion: 3`**，支持**全能角色包**与**纯单项模块包**（例如仅含气泡皮肤、仅含粒子特效或仅含音效的轻量包）。旧版 `schemaVersion: 2` 包在导入或启动扫描时会自动校验并无损迁移为 `schemaVersion: 3`。
 
-## Manifest
+完整可选能力、粒子特效、六槽位混搭及预设包（`.charpreset`）规范见 [外观 API](appearance-api.md)。
+
+## Manifest（完整角色模块示例）
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "id": "studio.my-pet",
   "name": "My pet",
-  "appIcon": "icon.png",
-  "canvasSize": { "width": 128, "height": 128 },
-  "anchor": { "x": 0.5, "y": 0.5 },
-  "clips": {
-    "idle": { "fps": 24, "frames": ["frames/idle-000.png", "frames/idle-001.png"] },
-    "press": { "fps": 24, "frames": ["frames/press-000.png", "frames/press-001.png"] },
-    "return": { "fps": 24, "frames": ["frames/return-000.png", "frames/return-001.png"] },
-    "depart": { "fps": 24, "frames": ["frames/depart-000.png", "frames/depart-001.png"] },
-    "arrive": { "fps": 24, "frames": ["frames/arrive-000.png", "frames/arrive-001.png"] },
-    "edgePeek": { "fps": 24, "frames": ["frames/peek-000.png", "frames/peek-001.png"] },
-    "edgeHide": { "fps": 24, "frames": ["frames/hide-000.png", "frames/hide-001.png"] }
+  "modules": {
+    "pet": {
+      "canvasSize": { "width": 128, "height": 128 },
+      "anchor": { "x": 0.5, "y": 0.5 },
+      "clips": {
+        "idle": { "fps": 24, "frames": ["frames/idle-000.png", "frames/idle-001.png"] },
+        "press": { "fps": 24, "frames": ["frames/press-000.png", "frames/press-001.png"] },
+        "return": { "fps": 24, "frames": ["frames/return-000.png", "frames/return-001.png"] },
+        "depart": { "fps": 24, "frames": ["frames/depart-000.png", "frames/depart-001.png"] },
+        "arrive": { "fps": 24, "frames": ["frames/arrive-000.png", "frames/arrive-001.png"] },
+        "edgePeek": { "fps": 24, "frames": ["frames/peek-000.png", "frames/peek-001.png"] },
+        "edgeHide": { "fps": 24, "frames": ["frames/hide-000.png", "frames/hide-001.png"] }
+      }
+    },
+    "icon": {
+      "appIcon": "icon.png"
+    }
   }
 }
 ```
 
-The example is a schema illustration; ship actual frames for every path. Use [the complete sample package](../Resources/Skins/example.charpet) as a working starting point.
+单项模块包（例如纯气泡皮肤包）无需包含 `modules.pet` 或七组动画，只需声明对应模块（如 `"modules": { "bubbles": { ... } }`）。可运行完整参考包见 [example.charpet](../Resources/Skins/example.charpet)。
 
-| Field | Rule |
+| 字段 | 规则 |
 | --- | --- |
-| schemaVersion | Integer `2`. Other values are rejected. |
-| id | 2–64 ASCII characters: lowercase letter first, then lowercase letters, digits, `.` or `-`; no `..`. IDs must be unique, including `char.default`. |
-| name | Nonempty after trimming whitespace, maximum 80 characters. |
-| appIcon | Optional safe relative PNG path; square 128, 256, 512 or 1024 pixels, single-image 8-bit RGBA. Prefer 1024. It has its own size, independent of frame canvas. When omitted, derive a right-edge icon from the final edgePeek frame. |
-| canvasSize | Integer width and height, each 32–512 pixels; every frame has this size. |
-| anchor | Finite normalized x/y in `[0,1]`, measured from the top left. Renderer places this point at the pet's saved center. |
-| clips | The seven named clips above are required; extra named clips are optional; each has 2–120 ordered frame references and finite fps from 1–60. Maximum 2048 references across all clips. |
-| frames | Relative `/` paths ending in `.png`. No absolute paths, backslashes, empty components, `.` or `..`. A path may be reused by multiple clips. |
+| `schemaVersion` | 整数 `3`（导入 `2` 时自动校验并升级为 `3`；其余版本拒绝）。 |
+| `id` | 2–64 个 ASCII 字符：小写字母开头，后续小写字母、数字、`.` 或 `-`，不含 `..`，不可与 `char.default` 重名。GUI 导入同 ID 包直接支持原子热覆盖更新。 |
+| `name` | 去除首尾空白后非空，最多 80 字符。 |
+| `author` / `version` / `license` | 可选创作者署名（≤ 120）、版本号（≤ 40）与许可证标识（≤ 120）。 |
+| `description` / `preview` | 可选包说明（≤ 400）与可选预览缩略图 PNG 相对路径（`preview.png`）。 |
+| `modules` | 必填对象，包含 `pet`、`bubbles`、`effects`、`sounds`、`behavior`、`icon` 中的**至少一项非空模块**。 |
+| `modules.pet.canvasSize` | 整数宽高，各 `32–512` 像素；逐帧 PNG 需匹配该尺寸，Sprite Sheet 精灵表宽高须分别为 `columns × width` 与 `rows × height`。 |
+| `modules.pet.anchor` | 左上角起算的归一化坐标 `[0, 1]`，渲染器将该锚点对齐桌宠中心。 |
+| `modules.pet.clips` | 声明 `pet` 模块时必须提供上述 7 组基础动作，可额外声明英文标识动作；每组 `2–120` 帧、`1–60` fps；既可使用逐帧数组 `frames`，也可使用单张精灵表 `{"sheet":"sheets/idle.png","columns":6,"rows":2,"frameCount":12,"fps":24}`；全包帧引用总数 ≤ `2048`。 |
+| `modules.icon.appIcon` | 可选安全相对 PNG 路径，正方形 `128 / 256 / 512 / 1024` 像素（推荐 `1024`），独立于帧画布。省略且含 `pet` 模块时自动由 `edgePeek` 末帧派生右探边图标。 |
 
-## Frame and package limits
+## 资源与归档限制
 
-- Each frame is a single-image, **8-bit RGBA PNG** (PNG color type 6). Indexed, RGB-only, grayscale, 16-bit and animated PNGs are rejected. Export in sRGB; pixels outside the character should have alpha zero.
-- Maximum 4 MiB per PNG, 128 KiB manifest, 64 MiB entire package, 2200 directory entries and **16,777,216 pixels across unique frames and the authored icon**. Dimensions are checked before bitmap decoding.
-- All package files must be `manifest.json` or referenced PNG/audio/script resources allowed by the [appearance API](appearance-api.md); no unused files, links, sockets or native executables. Symlinks are rejected anywhere, including the package directory. All required files must be present and decodable.
-- An invalid import, duplicate ID or copied package that changes during import leaves installed skins and selection intact. Import is published by a same-directory rename; selection JSON uses atomic replacement.
+- 图片资源支持 **8-bit RGBA、24-bit RGB、8-bit 索引调色板（Aseprite 像素画直出）、灰度及 16-bit 静态单图 PNG**（宿主解码层自动归一化为 8-bit 预乘 RGBA sRGB）；仅拒绝多帧 APNG 或损坏文件。
+- 单张 PNG ≤ `4 MiB`（单边 ≤ `4096px` 以容纳 Sprite Sheet），`manifest.json` ≤ `128 KiB`，整个 `.charpet`（目录或解压后 `.zip`）≤ `64 MiB`、目录项 ≤ `2200`，**所有唯一 PNG 总像素 ≤ `16,777,216`（16 MP）**。
+- 包内除 `manifest.json` 及被清单引用的资源外，根目录允许携带白名单说明与版权文件（`README.md`、`LICENSE*`、`NOTICE*`、`ASSET-NOTICES.md`）；仍禁止其他未引用杂项文件、符号链接、绝对路径或 `..` 路径穿越。
+- 用户在「设置 → 外观与预设」中可直接选择 `.charpet` / `.charpreset` 目录或 **`.zip` 压缩包**（亦支持直接拖入设置窗口或双击打开），还可通过「导出当前配置为模块包…」零代码生成可分享的 `.charpet.zip`，或挂载本地开发目录开启 `< 0.5s` **实时热重载预览**。
 
-## Animation authoring
+## 动画、分层同步与软件图标
 
-`idle` loops continuously. Other clips play once and hold their last frame; Char changes back to idle when the interaction finishes. Frame lookup uses seconds since the clip started. Negative/nonfinite time uses frame zero. The renderer applies the app's placement, scale and Reduce Motion policy; imported artwork must not change host reminder growth or bubble hit targets. Host bubbles grow from 44pt to 66pt over five minutes; miniature entries retain compact sizes.
+`idle` 及 `modules.pet.loopingClips` 中的动作循环播放，其余动作播放一次后停在末帧并由宿主切回 `idle`。分层形象可通过 `trackingFrames` 的正向仿射 `transform`、连续半透明 `opacity (0…1)` 与 `state` 同帧同步身体、头部、瞳孔与表情（详见 [外观 API](appearance-api.md#分层动画的同帧同步)）。若原画不希望叠加宿主默认的 `4.8s` 场景呼吸浮动，可在 `modules.effects` 中声明 `"hostIdleMotion": false`。
 
-The idle sequence should include breathing, squash/stretch with elastic recovery, a small tilt and a blink. Keep the first and last pose compatible so wrapping is unobtrusive. `press` gives tactile compression; `return` gives a short rebound; `depart` ends transparent/small and `arrive` starts transparent/small, ending at rest. For edge clips, author movement toward/away from the **bottom** of the canvas; the companion renderer can orient it for the selected edge. Keep the anchor stable across every frame and leave padding for overshoot and feet.
+选中形象、单独更换「软件图标」槽位或切换主题时，会立即更新运行中 Dock 图标、状态栏图标与设置预览，并通过暂存重签事务同步可写 ad hoc 安装包的 Finder / Launchpad 图标（切回默认或删除包自动无损还原）。
 
-Preview edge clips and the settled idle separately. The renderer keeps the edge orientation throughout edge placement, including idle and feedback. The panel-local pet frame is not the screen clipping boundary. See the [actual edge preview coordinates](appearance-development.md#边缘预演的实际坐标) before composing artwork; installed-host behavior must be verified by the user.
+开发流程见 [appearance-development.md](appearance-development.md)，提示词模板见 [development-prompts.md](development-prompts.md)。使用以下命令校验目录或 `.zip` 包：
 
-Char validates file structure and pixels. It cannot mechanically judge whether breathing, elastic motion or a blink looks good; preview the full sequence before distributing it.
-
-## Included example
-
-`Resources/Skins/example.charpet` contains a cream rounded square, dark outline, two vertical eyes and small round feet, drawn procedurally into transparent Core Graphics canvases. It has 48 idle frames and 16 frames for each interaction at 24 fps (144 PNGs total). Idle includes breathing, tilt and a three-frame blink; transitions use quadratic easing or damped spring sampling. It imports through the same native loader as user packages.
-
-`PetSkinStore.image(for:clip:elapsed:)` returns an `NSImage` for the chosen frame. Built-in `char.default` deliberately returns nil because the app draws that pet as a resolution-independent vector. Its empty clip table is internal metadata and is not a valid import manifest.
-
-
-Developer walkthrough: [appearance-development.md](appearance-development.md). Complete copyable prompt: [development-prompts.md](development-prompts.md). Validate a real package with: swift run char-package-check skin /absolute/path/your.charpet.
-
-## Software icons
-
-Selecting, importing or restoring an appearance updates the running application icon, menu-bar icon and Settings preview immediately; restart restores the selected artwork. Deleting the selected appearance restores the default. Icons are static cached artwork, not an extra animation loop. An authored appIcon is used as-is; automatic icon derivation rotates the final edgePeek frame from the bottom authoring direction to the right edge and composes it in the default icon tile.
-
-The project logo and pristine installation use the built-in right-edge icon. Char automatically synchronizes a selected appearance's icon into a writable ad hoc installation using a staged, re-signed, strictly verified bundle and a pristine Release backup. Default selection restores the original artwork. This can change Accessibility trust; Developer ID signatures are not silently replaced. Details, failure handling and user checks are in the [外观 API](appearance-api.md#安装图标与预算).
-
-分层形象可用动作的 `trackingFrames` 与 `tracking.states` 同步身体、头部、瞳孔、表情与透明度，详细契约和示例见[外观 API](appearance-api.md#分层动画的同帧同步)。
-
-可选 `features.edgeBoundary` 为贴边位置提供白色渐变边界与柔光，字段/范围见[外观API](appearance-api.md#贴边边界光)。省略时无边界光；使用此字段的包要求配套新版宿主。
+```sh
+swift run char-package-check skin /absolute/path/your.charpet
+swift run char-package-check preset /absolute/path/your.charpreset.zip
+```

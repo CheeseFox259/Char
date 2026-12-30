@@ -3,24 +3,23 @@ import CharCore
 import CharPlatform
 
 let arguments = CommandLine.arguments
-guard arguments.count == 3, ["integration", "skin"].contains(arguments[1]) else {
-    FileHandle.standardError.write(Data("Usage: swift run char-package-check <integration|skin> <package-directory>\n".utf8))
+guard arguments.count == 3, ["integration", "skin", "preset"].contains(arguments[1]) else {
+    FileHandle.standardError.write(Data("Usage: swift run char-package-check <integration|skin|preset> <package-directory-or-zip>\n".utf8))
     exit(2)
 }
-let source = URL(fileURLWithPath: arguments[2], isDirectory: true)
+let source = URL(fileURLWithPath: arguments[2])
 do {
-    if arguments[1] == "skin" {
+    switch arguments[1] {
+    case "skin":
         let manifest = try PetSkinStore.validatePackage(at: source)
-        print("VALID skin: \(manifest.id), \(manifest.clips.count) clips")
-    } else {
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("char-package-check-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        let store = try IntegrationPluginStore(directory: temporary)
-        // Validate using production import, without conflicting with default protocols.
-        // The user's actual catalog still decides duplicate/conflicting capabilities.
-        for entry in store.entries { try store.setEnabled(false, for: entry.id) }
-        let entry = try store.importPackage(at: source, replacingExisting: true)
-        print("VALID integration: \(entry.id)")
+        let slots = AppearanceSlotKind.allCases.filter { manifest.providedSlots.contains($0) }.map(\.rawValue).joined(separator: ",")
+        print("VALID skin: \(manifest.id), schemaVersion \(manifest.schemaVersion), slots=[\(slots)], \(manifest.clips.count) clips")
+    case "preset":
+        let (preset, bundled) = try AppearancePresetStore.validatePresetPackage(at: source)
+        print("VALID preset: \(preset.id) (\(preset.name)), \(bundled.count) bundled packages")
+    default:
+        let plugin = try IntegrationPluginStore.validatePackage(at: source)
+        print("VALID integration: \(plugin.id)")
         print("Temporary catalog only; installed catalog conflicts are checked on import.")
     }
 } catch {

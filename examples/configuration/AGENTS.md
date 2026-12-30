@@ -6,8 +6,8 @@
 
 先读 SDK 根的 **`docs/plugin-development.md`**，以格式和协议文档为契约。
 
-- **新增客户端能力**：读取 `examples/integrations/AGENTS.md` 并按完整流程实施；使用当前进程适配器，继续到实现、打包和基本验收。
-- **组合已有内置能力**：按 `docs/integration-plugin-format.md` 制作 schemaVersion 3 的配置包。仅查询需要的已有身份/字段；没有对应内置能力时提供进程适配器。
+- **新增客户端能力**：读取 `examples/integrations/AGENTS.md` 并按完整流程实施；使用当前进程适配器，默认核查并接入**魔法气泡（就地反馈 `feedback`）**等标准能力，继续到实现、打包和基本验收。
+- **组合已有内置能力**：按 `docs/integration-plugin-format.md` 制作 schemaVersion 3 的配置包（例如覆盖内置 Agent 的名称、图标或 CLI 承载终端 `bundleIdentifier`）。注意：普通应用级回城已对所有 macOS 应用原生生效，Tabbit 与 VS Code 精准标签回城已收归「设置 → 回城与快捷键 → 精准回城增强」，无需再为非 Agent 软件制作零代码空壳回城包；没有对应内置能力时提供进程适配器。
 - **要求成为内置资源**：在用户授权范围内写入 SDK 根的 `Resources/Integrations/`；普通第三方开发保持 SDK 只读。
 
 首轮确定工作目录、身份与范围并建立可校验包。保留已有文件；源码/生成器/测试/说明留在包外，不以生成清单作为新增能力完成。

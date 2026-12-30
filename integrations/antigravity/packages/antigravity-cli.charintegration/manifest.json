@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "id": "com.char.integration.antigravity-cli",
   "name": "Antigravity CLI",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "bundleIdentifier": "dev.warp.WarpOss",
   "clientInterface": "cli",
   "workEnd": "com.char.integration.antigravity-cli",

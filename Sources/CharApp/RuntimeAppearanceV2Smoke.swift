@@ -31,9 +31,19 @@ extension CompanionRuntime {
         appearanceEvent("hoverEnter",workEnd: "pi")
         try require(panel.surface.pet.feedbackClip == "celebrate","manifest binding not dispatched")
         try require(bubbleCapacity == 4 && effectiveBubbleDistance == 24,"appearance layout preferences not applied")
+        setBubbleDistance(40)
+        setBubbleLimit(2)
+        try require(effectiveBubbleDistance == 40 && bubbleCapacity == 2 && useAppearanceBehavior,"manual layout did not override appearance preferences independently")
+        try require(panel.surface.canCycle && panel.surface.buttons.filter { !$0.isHidden && !$0.miniature }.count == 1,"bubble limit did not immediately fold the native layout")
+        let savedLayout = try JSONDecoder().decode(CompanionPreferences.self, from: Data(contentsOf: root.appendingPathComponent("companion.json")))
+        try require(savedLayout.effectiveBubbleDistance(appearanceDistance: 24) == 40 && savedLayout.bubbleLimit == 2,"manual layout was not persisted")
         setAppearanceBehavior(false)
-        try require(effectiveBubbleDistance == bubbleDistance,"user behavior override did not restore preferences")
+        try require(effectiveBubbleDistance == 40 && bubbleCapacity == 2,"behavior toggle lost manual layout")
         setAppearanceBehavior(true)
+        resetBubbleDistance()
+        setBubbleLimit(nil)
+        try require(effectiveBubbleDistance == 24 && bubbleCapacity == 4,"layout reset did not restore appearance preferences")
+        try require(panel.surface.canCycle && panel.surface.buttons.filter { !$0.isHidden && !$0.miniature }.count == 3,"reset did not restore the native layout capacity")
         if let output = ProcessInfo.processInfo.environment["CHAR_APPEARANCE_CHECK_OUTPUT"] {
             let directory = URL(fileURLWithPath: output); try FileManager.default.createDirectory(at: directory,withIntermediateDirectories: true)
             for placement in PetPlacement.allCases {
@@ -92,6 +102,52 @@ extension CompanionRuntime {
         let start = ProcessInfo.processInfo.systemUptime
         let unexpected = try? await hang.event(["name":"click"])
         try require(unexpected == nil && ProcessInfo.processInfo.systemUptime-start < 1.5,"script deadline did not terminate helper")
-        print("Char appearance v2 check passed: actual native gaze/theme/five-edge rendering, bindings/hit/layout, persistent restricted scripts and timeout")
+
+        // Exercise v3 modular mix-and-match, particle emitters, hostIdleMotion override, and self-contained preset .zip round-trip.
+        if !panel.surface.reducesMotionForDiagnostics {
+            panel.surface.emitParticleBurst("petClick")
+            try require(panel.surface.activeParticleBurstCount > 0, "v3 particle burst did not spawn emitter layer")
+        }
+        updateAppearanceOverrides {
+            $0.hostIdleMotion = false
+            $0.statusColors = ["running": "#12E2A3"]
+        }
+        try require(resolvedEffects.hostIdleMotion == false && panel.surface.sceneLayer?.animation(forKey: "scene-idle") == nil,
+                    "hostIdleMotion=false did not disable default scene breathing")
+        try require(resolvedBubbles.statusColors["running"] == "#12E2A3", "statusColor UI override did not apply")
+
+        let standaloneBubbles = root.appendingPathComponent("mix-bubbles.charpet")
+        try FileManager.default.createDirectory(at: standaloneBubbles, withIntermediateDirectories: true)
+        try Data(contentsOf: URL(fileURLWithPath: path).appendingPathComponent("alternate.png")).write(to: standaloneBubbles.appendingPathComponent("alt-shell.png"))
+        let standaloneManifest: [String: Any] = [
+            "schemaVersion": 3,
+            "id": "fixture.mix-bubbles",
+            "name": "Mix Bubbles",
+            "modules": ["bubbles": ["shell": "alt-shell.png", "overflowShell": "alt-shell.png"]]
+        ]
+        try JSONSerialization.data(withJSONObject: standaloneManifest).write(to: standaloneBubbles.appendingPathComponent("manifest.json"))
+        _ = try skinStore.importPackage(at: standaloneBubbles)
+        setSlotSource(.bubbles, source: .package(id: "fixture.mix-bubbles"))
+        try require(resolvedAppearance.pet.packageID == manifest.id && resolvedBubbles.packageID == "fixture.mix-bubbles",
+                    "slot mix-and-match failed to decouple bubbles from pet")
+
+        guard let savedPreset = saveCurrentAsPreset(name: "Smoke Mix") else {
+            throw PetSkinError.invalid("failed to save preset")
+        }
+        try require(!isActivePresetModified, "newly saved preset reported modified")
+        updateAppearanceOverrides { $0.shatterDivisions = 2 }
+        try require(isActivePresetModified, "override mutation did not mark active preset modified")
+        applyPreset(savedPreset.id)
+        try require(!isActivePresetModified && resolvedEffects.shatterDivisions == 4, "applying preset did not revert overrides")
+
+        let exportedZip = root.appendingPathComponent("smoke-mix.charpreset.zip")
+        try presetStore?.exportPreset(id: savedPreset.id, skinStore: skinStore, to: exportedZip, asZip: true)
+        deletePreset(savedPreset.id)
+        deleteSkin("fixture.mix-bubbles")
+        importAppearanceOrPreset(at: exportedZip, interactive: false)
+        try require(resolvedBubbles.packageID == "fixture.mix-bubbles" && resolvedEffects.hostIdleMotion == false,
+                    "importing self-contained .charpreset.zip did not restore mixed modules and overrides")
+
+        print("Char appearance v2/v3 check passed: native gaze/theme/five-edge rendering, modular slot mix, particles, overrides, self-contained preset .zip and restricted scripts")
     }
 }

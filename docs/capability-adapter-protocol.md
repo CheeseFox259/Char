@@ -61,9 +61,9 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 
 监控 target 可传 `terminalSessionUUID` 与 `terminalIdentityObserved:true`：仅转交原生观察的终端绑定，不用目录／标题猜 UUID。CLI 清单为 Warp Stable 时，宿主只对已观察绑定允许已知 `dev.warp.WarpOss` 变体；其他 bundle 仍必须匹配清单。准确访问和焦点继续由宿主 Warp 能力验证，单有字段不能宣称 exact。
 
-## 可选交互扩展 interaction-v1
+## 交互扩展 interaction-v1
 
-保留基础 JSONL `version:1`。新增 `feedback`、`intervention`、`sessionFocus` 清单能力要求同包具备 `monitor` 和工作端身份；旧清单无需升级。`hello` 响应必须显式包含 `extensions:["interaction-v1"]`，反馈还须包含实际可提交的 `feedbackKinds`（`approval`、`questionnaire`、`shortReply`）。没有协商时拒绝新方法和新语义，旧监控、访问与回城继续可用。
+保留基础 JSONL `version:1`。`feedback`（魔法气泡，Agent 监控插件的标准功能要求）、`intervention`、`sessionFocus` 清单能力要求同包具备 `monitor` 和工作端身份；纯导航/配置旧清单无需升级。`hello` 响应必须显式包含 `extensions:["interaction-v1"]`，反馈还须包含实际可提交的 `feedbackKinds`（`approval`、`questionnaire`、`shortReply`）。没有协商时拒绝新方法和新语义，旧监控、访问与回城继续可用。
 
 普通事件可增加 `target.sessionName`、`target.projectPath`。只有声明 `intervention` 且协商成功的 adapter 才能发送 `intervention:"userInput"`，证明用户在该根会话提交了新输入。事件时间必须是真实发生时间，不能用转发时间重放旧介入。工具继续和自动审批仍是普通 running。
 
@@ -76,6 +76,7 @@ stdin 接收 UTF-8 JSON Lines，stdout 仅发送完整 JSON Lines。每条都有
 | `feedback.check` | params：`nativeID/requestID/revision`；result：相同 `requestID/revision` 和 `valid:true/false`。核验真实未处理的请求，不凭缓存猜有效。 |
 | `feedback.submit` | 同上，增加 `submissionID` 及 `answers`：以问题 ID 为键，每个值为 `selected`（选项 ID 数组）和可选 `text`。adapter 必须再次原子核验身份与有效性，只应用一次；result 回显 `requestID/revision/submissionID` 和 `status`。 |
 | `feedback.result` | 用相同身份查询原生提交结果；不得通过再次提交实现查询。适配器按实际机制提供，宿主不自动重试未知提交。 |
+| `feedback.handoff` | params：`nativeID`，可选 `requestID`；result：`{}`。当使用者点击“进入 Agent”、直接聚焦对应终端会话或关闭魔法气泡时由宿主最佳努力调用；同步阻塞式 CLI Hook 适配器须立即释放等待中的连接以回退至原生交互提示，并将对应请求置为失效。持久进程内 UI 适配器可返回 `{}` 无操作。 |
 | `session.focus` | params：前台应用 `processID`；result：真正键盘焦点会话的 `nativeID/processID/verified:true`。不能确认则返回 `verified:false`。后台 active 或可见 pane 不够。 |
 
 提交 `status` 为 `accepted/rejected/unknown/expired/externallyAnswered/canceled`。`accepted` 必须证明原生客户端接收该次答案，`externallyAnswered` 必须证明用户已在其他入口回答该请求；请求消失、自动审批、取消或工具继续不能冒充接收。普通请求仍为3秒，提交前核验与提交共享同一三秒截止时间；用户阅读期间没有在途宿主请求，桥接由 adapter 管理。提交核验超时归为未知，宿主禁止重发。反馈进程随请求通道保持存活，由宿主管理并清理。

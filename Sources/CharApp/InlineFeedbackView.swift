@@ -12,14 +12,26 @@ struct InlineFeedbackView: View {
         _answers = State(initialValue: Dictionary(uniqueKeysWithValues: request.questions.map { ($0.id, FeedbackResponse(selected: $0.defaults)) }))
     }
     private var submitting: Bool { runtime.busy || runtime.snapshot.inlineWindow?.submitting == true }
+    private var hasTextEditor: Bool { request.questions.contains { $0.allowsText || $0.allowsSupplement } }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             form.disabled(submitting)
             HStack {
                 Button(runtime.localized("进入 Agent", "Open Agent")) { runtime.performVisit(selected, usingPanelSource: true) }
                 Spacer()
-                Button(runtime.localized(submitting ? "正在提交…" : "提交", submitting ? "Submitting…" : "Submit")) { runtime.submitInlineFeedback(answers) }
+                if hasTextEditor {
+                    Button(runtime.localized(submitting ? "正在提交…" : "提交 (⌘⏎)", submitting ? "Submitting…" : "Submit (⌘⏎)")) {
+                        runtime.submitInlineFeedback(answers)
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(submitting || !request.accepts(answers))
+                } else {
+                    Button(runtime.localized(submitting ? "正在提交…" : "提交", submitting ? "Submitting…" : "Submit")) {
+                        runtime.submitInlineFeedback(answers)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(submitting || !request.accepts(answers))
+                }
             }
         }.padding(18).fixedSize(horizontal: false, vertical: true)
     }

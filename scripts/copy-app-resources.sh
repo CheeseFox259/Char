@@ -22,8 +22,17 @@ mkdir -p "$destination/Skins"
 for skin in "$repo_root"/Resources/Skins/*.charpet; do
     copy_resource "$skin" "$destination/Skins/$(basename "$skin")"
 done
+python3 "$repo_root/integrations/claude/build-packages.py"
+copy_resource "$repo_root/integrations/claude/packages/claude-code.charintegration" "$destination/Integrations/claude-code.charintegration"
+python3 "$repo_root/integrations/codex/build-packages.py"
+copy_resource "$repo_root/integrations/codex/packages/codex-cli.charintegration" "$destination/Integrations/codex-cli.charintegration"
 python3 "$repo_root/integrations/codex-desktop-feedback/build-packages.py"
 copy_resource "$repo_root/integrations/codex-desktop-feedback/packages/codex-desktop-feedback.charintegration" "$destination/Integrations/codex-desktop-feedback.charintegration"
+python3 "$repo_root/integrations/deepseek/build-packages.py"
+copy_resource "$repo_root/integrations/deepseek/packages/deepseek-desktop.charintegration" "$destination/Integrations/deepseek-desktop.charintegration"
+python3 "$repo_root/integrations/kimi/build-packages.py"
+copy_resource "$repo_root/integrations/kimi/packages/kimi-cli.charintegration" "$destination/Integrations/kimi-cli.charintegration"
+copy_resource "$repo_root/integrations/kimi/packages/kimi-desktop.charintegration" "$destination/Integrations/kimi-desktop.charintegration"
 python3 "$repo_root/integrations/pi/build-packages.py"
 copy_resource "$repo_root/integrations/pi/packages/pi.charintegration" "$destination/Integrations/pi.charintegration"
 find "$destination" -name AGENTS.md -delete

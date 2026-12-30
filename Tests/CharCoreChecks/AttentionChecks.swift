@@ -102,6 +102,16 @@ struct AttentionChecks {
         try checkEqual(spent.map(\.stage), [.escalation])
         try check(spent.allSatisfy { !$0.audible }, "unmuting must not replay a spent escalation")
         muted.advance(to: time(303)); try check(muted.drainEffects().isEmpty)
+
+        // Custom visual aging styles
+        let disabledStyle = BubbleAgingStyle(enabled: false, maxScale: 1.8, duration: 120, curve: .linear)
+        try checkEqual(AttentionFeedback.scale(age: 60, style: disabledStyle), 1.0)
+        let linearStyle = BubbleAgingStyle(enabled: true, maxScale: 1.8, duration: 120, curve: .linear)
+        try check(abs(AttentionFeedback.scale(age: 60, style: linearStyle) - 1.4) < 0.000001)
+        try checkEqual(AttentionFeedback.scale(age: 150, style: linearStyle), 1.8)
+        let springStyle = BubbleAgingStyle(enabled: true, maxScale: 1.6, duration: 100, curve: .spring)
+        try checkEqual(AttentionFeedback.scale(age: 0, style: springStyle), 1.0)
+        try checkEqual(AttentionFeedback.scale(age: 100, style: springStyle), 1.6)
     }
 
     func testReasonChangesAndFreshStopResetFeedback() throws {

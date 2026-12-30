@@ -17,7 +17,7 @@ extension CompanionRuntime {
         var plugin = entry.plugin
         plugin.schemaVersion = 3; plugin.version = "1"
         plugin.adapter = AdapterDescriptor(runtime: .node, entrypoint: "native/adapter.mjs", capabilities: [.lifecycle])
-        return IntegrationPluginEntry(plugin: plugin, enabled: entry.enabled, packageURL: root, isBuiltIn: entry.isBuiltIn)
+        return IntegrationPluginEntry(plugin: plugin, enabled: entry.enabled, packageURL: root, isBuiltIn: entry.isBuiltIn, userConfiguration: entry.userConfiguration)
     }
     func initializeCapabilityHost() {
         do {
@@ -52,6 +52,8 @@ extension CompanionRuntime {
     func refreshCapabilityHealth(at date: Date = Date()) {
         let next = capabilityHost?.health ?? [:]
         if next != pluginHealth { pluginHealth = next }
+        let nextDiag = capabilityHost?.diagnostics ?? [:]
+        if nextDiag != pluginDiagnostics { pluginDiagnostics = nextDiag }
         let desiredLocal = enabledWorkEnds.subtracting(externallyMonitoredWorkEnds)
         guard desiredLocal != observationGeneration.localEnabled else { return }
         observationGeneration.configure(enabled: enabledWorkEnds, externallyMonitored: externallyMonitoredWorkEnds, at: date)
@@ -133,6 +135,13 @@ extension CompanionRuntime {
         } catch { return (nil, false) }
     }
     func visitCapability(_ end: WorkEnd, nativeID: String, target: SessionTarget) async -> NavigationOutcome {
+        if end.isLoungeManaged {
+            guard let loungeBridge,
+                  let sessionID = target.loungeSessionID,
+                  let noticeID = target.loungeNoticeID else { return .unavailable }
+            // Lounge bridge verifies TUI/tmux attachment without proving macOS foreground focus.
+            return await loungeBridge.visit(id: sessionID, noticeId: noticeID) ? .fallback : .unavailable
+        }
         guard let entry = pluginEntries.first(where: { $0.enabled && $0.plugin.workEnd == end && $0.plugin.adapter?.capabilities.contains(.visit) == true }),
               let host = capabilityHost else { return await platform?.activate(workEnd: end, target: target) ?? .fallback }
         do {

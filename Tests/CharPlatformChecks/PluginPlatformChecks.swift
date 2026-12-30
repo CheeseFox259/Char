@@ -39,7 +39,8 @@ import CharPlatform
     let exactPlatform = MacOSPlatform(apps: apps, tabbit: tabbit, vscode: MockVSCode())
     apps.current = ForegroundSnapshot(bundleIdentifier: MacOSPlatform.tabbitBundleID, processID: 77)
     let exact = exactPlatform.captureSource()!
-    exactPlatform.configure(plugins: [])
+    assert(exact.accuracy == .exact)
+    exactPlatform.configure(plugins: [], preciseTabbit: false, preciseVSCode: true)
     assert(exactPlatform.isAnchorValid(exact) == false)
     assert(exactPlatform.captureSource()?.accuracy == .application)
     print("CharPlatform: free capture, Agent PID return, observer independence, precise removal and destination override passed")

@@ -78,6 +78,61 @@ public final class DecodedImageCache {
             }
         }
     }
+    public func spriteFrame(
+        at url: URL,
+        cellIndex: Int,
+        columns: Int,
+        rows: Int,
+        maxPixels: Int,
+        owner: String
+    ) -> NSImage? {
+        guard columns >= 1, rows >= 1, cellIndex >= 0, cellIndex < columns * rows else { return nil }
+        let source = url.standardizedFileURL
+        let data: Data?
+        let identity: FileKey
+        if let key = fileKeys[source] {
+            identity = key; data = nil
+        } else {
+            guard let loaded = try? Data(contentsOf: source),
+                  let imageSource = CGImageSourceCreateWithData(loaded as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width >= columns, height >= rows else { return nil }
+            identity = FileKey(
+                hash: SHA256.hash(data: loaded).map { String(format: "%02x", $0) }.joined(),
+                maxDimension: max(width / columns, height / rows)
+            )
+            fileKeys[source] = identity
+            data = loaded
+        }
+        let pixels = min(max(1, maxPixels), max(1, identity.maxDimension))
+        let cacheKey = "\(identity.hash)#\(columns)x\(rows)@\(cellIndex)"
+        return image(key: cacheKey, maxPixels: pixels, owner: owner) {
+            autoreleasepool {
+                guard let loaded = data ?? (try? Data(contentsOf: source)),
+                      let imgSource = CGImageSourceCreateWithData(loaded as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let fullCG = CGImageSourceCreateImageAtIndex(imgSource, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
+                    return nil
+                }
+                let cellW = fullCG.width / columns
+                let cellH = fullCG.height / rows
+                guard cellW > 0, cellH > 0 else { return nil }
+                let col = cellIndex % columns
+                let row = cellIndex / columns
+                let cropRect = CGRect(x: col * cellW, y: row * cellH, width: cellW, height: cellH)
+                guard let cropped = fullCG.cropping(to: cropRect) else { return nil }
+                let ratio = min(1.0, CGFloat(pixels) / CGFloat(max(cellW, cellH)))
+                let outW = max(1, Int(ceil(CGFloat(cellW) * ratio)))
+                let outH = max(1, Int(ceil(CGFloat(cellH) * ratio)))
+                guard let ctx = Self.context(width: outW, height: outH) else { return nil }
+                ctx.interpolationQuality = .high
+                ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+                return ctx.makeImage().map { Self.wrap($0) }
+            }
+        }
+    }
+
     public func image(key: String, maxPixels: Int, owner: String, load: () -> NSImage?) -> NSImage? {
         let key = key+"/\(max(1,maxPixels))"
         access &+= 1

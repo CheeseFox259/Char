@@ -199,4 +199,22 @@ func inlineFeedbackChecks() throws {
     try check(notices.contains { $0.occurrence.key == other } && !notices.contains { $0.occurrence.key == key }, "one open request must not silence other work ends")
     reminders.updateFocus(FocusContext(exactSession: key, isAgent: true), at: start.addingTimeInterval(302))
     try check(reminders.snapshot.inlineWindow == nil && reminders.nextVisit(for: .claudeCode) == nil && reminders.snapshot.hold == nil)
+
+    // Background (unopened) pending feedback requests must also be enumerated for feedback.handoff when Magic Bubble is toggled off.
+    let bgRouter = AttentionRouter(startedAt: start, settings: CharSettings(filterSeconds: 0, inlineFeedbackEnabled: true))
+    let bgKey = SessionKey(workEnd: .codexCLI, nativeID: "bg-blocking-hook")
+    bgRouter.ingest([
+        ObservationEvent(key: key, target: SessionTarget(bundleIdentifier: "fixture"), timestamp: start, state: .stopped(.approval)),
+        ObservationEvent(key: bgKey, target: SessionTarget(bundleIdentifier: "fixture"), timestamp: start, state: .stopped(.approval)),
+    ])
+    bgRouter.advance(to: start)
+    let bgRequest = InlineFeedbackRequest(
+        pluginID: "fixture-codex", instanceID: "two", requestID: "bg-req", revision: "1",
+        occurrence: AttentionOccurrence(key: bgKey, stoppedAt: start), kind: .approval,
+        title: "Codex Permission", questions: request.questions
+    )
+    bgRouter.receiveFeedback(request)
+    bgRouter.receiveFeedback(bgRequest)
+    _ = bgRouter.openFeedback(for: key)
+    try checkEqual(Set(bgRouter.pendingFeedbackRequests.map(\.requestID)), Set(["approval", "bg-req"]))
 }

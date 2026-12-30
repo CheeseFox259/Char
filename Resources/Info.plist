@@ -8,11 +8,59 @@
     <key>CFBundleExecutable</key><string>Char</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Char.icns</string>
-    <key>CFBundleShortVersionString</key><string>1.3.4</string>
-    <key>CFBundleVersion</key><string>19</string>
+    <key>CFBundleShortVersionString</key><string>1.4.0</string>
+    <key>CFBundleVersion</key><string>20</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Char uses Tabbit tab IDs to return to the existing tab you left.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Char Integration Plugin</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.cheesefox.char.integration</string></array>
+            <key>LSTypeIsPackage</key><true/>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Char Appearance Package</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.cheesefox.char.pet</string></array>
+            <key>LSTypeIsPackage</key><true/>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Char Appearance Preset</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>com.cheesefox.char.preset</string></array>
+            <key>LSTypeIsPackage</key><true/>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.cheesefox.char.integration</string>
+            <key>UTTypeDescription</key><string>Char Integration Plugin</string>
+            <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.directory</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>charintegration</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.cheesefox.char.pet</string>
+            <key>UTTypeDescription</key><string>Char Appearance Package</string>
+            <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.directory</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>charpet</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.cheesefox.char.preset</string>
+            <key>UTTypeDescription</key><string>Char Appearance Preset</string>
+            <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.directory</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>charpreset</string></array></dict>
+        </dict>
+    </array>
 </dict>
 </plist>

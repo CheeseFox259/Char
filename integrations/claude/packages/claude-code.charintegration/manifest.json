@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 3,
+  "id": "builtin.agent.claudeCode",
+  "name": "Claude Code",
+  "version": "0.2.0",
+  "workEnd": "claudeCode",
+  "clientInterface": "cli",
+  "bundleIdentifier": "dev.warp.Warp-Stable",
+  "summary": "Claude Code CLI 监控、Warp 精准终端定位及 PermissionRequest / AskUserQuestion 魔法气泡。",
+  "adapter": {
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "protocolVersion": 1,
+    "capabilities": [
+      "monitor",
+      "lifecycle",
+      "feedback",
+      "intervention"
+    ],
+    "configuration": {},
+    "configSchema": [
+      {
+        "key": "settingsFile",
+        "title": "Claude Code 配置文件路径",
+        "kind": "path",
+        "placeholder": "~/.claude/settings.json",
+        "detail": "留空使用默认 ~/.claude/settings.json；更改后点击安装或更新集成。"
+      }
+    ]
+  }
+}

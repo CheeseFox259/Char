@@ -5,7 +5,7 @@ struct PluginChecks {
     func testPersistenceAndHotReload() throws {
         let root = temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try IntegrationPluginStore(directory: root)
-        try checkEqual(store.entries.count, 10)
+        try checkEqual(store.entries.count, 7)
         let mirror = try IntegrationPluginStore(directory: root)
         let id = "builtin.agent.pi"
         try store.setEnabled(false, for: id)
@@ -15,7 +15,7 @@ struct PluginChecks {
         let restarted = try IntegrationPluginStore(directory: root)
         try check(!restarted.entries.contains { $0.id == id }, "removed builtin resurrected")
         try restarted.restoreBuiltIns()
-        try checkEqual(restarted.entries.count, 10)
+        try checkEqual(restarted.entries.count, 7)
         try checkEqual(restarted.entries.first { $0.id == id }?.enabled, true)
     }
 
@@ -39,7 +39,7 @@ struct PluginChecks {
         try check(entry.isBuiltIn && !entry.enabled)
         try checkEqual(entry.packageURL?.path, package.path)
         try checkEqual(entry.plugin.version, "0.6.0")
-        try checkEqual(upgraded.entries.count, 10)
+        try checkEqual(upgraded.entries.count, 7)
         // A later application bundle updates the implementation, not user state.
         plugin.version = "0.7.0"
         let nextPackage = root.appendingPathComponent("next.charintegration")
@@ -122,14 +122,50 @@ struct PluginChecks {
         let external = root.appendingPathComponent("outside.png"); try png.write(to: external)
         try FileManager.default.createSymbolicLink(at: package.appendingPathComponent("icon.png"), withDestinationURL: external)
         try expectFailure { _ = try store.importPackage(at: package) }
-        try checkEqual(store.entries.count, 10)
+        try checkEqual(store.entries.count, 7)
+
+        // Verify .charintegration.zip direct import & export round-trip, plus sharedGroup reference counting
+        let zipPkgDir = root.appendingPathComponent("zipped.charintegration")
+        let zipPlugin = IntegrationPlugin(
+            id: "custom.shared.one", name: "Shared One", workEnd: .pi,
+            bundleIdentifier: "dev.warp.Warp-Stable", icon: "icon.png",
+            author: "Char Team", summary: "Self-contained zip test",
+            sharedGroup: "com.example.shared", setupHint: "Restart client after install"
+        )
+        try writePackage(zipPlugin, at: zipPkgDir)
+        try png.write(to: zipPkgDir.appendingPathComponent("icon.png"))
+        try store.setEnabled(false, for: "builtin.agent.pi")
+        let zipArchive = root.appendingPathComponent("zipped.charintegration.zip")
+        try PackageArchiveIO.createZip(from: zipPkgDir, to: zipArchive)
+        let zipEntry = try store.importPackage(at: zipArchive)
+        try checkEqual(zipEntry.plugin.sharedGroup, "com.example.shared")
+        try checkEqual(zipEntry.plugin.setupHint, "Restart client after install")
+
+        let secondDir = root.appendingPathComponent("shared-two.charintegration")
+        try store.setEnabled(false, for: "builtin.agent.claudeCode")
+        let secondPlugin = IntegrationPlugin(
+            id: "custom.shared.two", name: "Shared Two", workEnd: .claudeCode,
+            bundleIdentifier: "dev.warp.Warp-Stable", sharedGroup: "com.example.shared"
+        )
+        try writePackage(secondPlugin, at: secondDir)
+        _ = try store.importPackage(at: secondDir)
+        try check(store.shouldRetainSharedIntegration(whenRemoving: "custom.shared.one"))
+        try store.setEnabled(false, for: "custom.shared.two")
+        try check(!store.shouldRetainSharedIntegration(whenRemoving: "custom.shared.one"))
+        let exportedZip = root.appendingPathComponent("reexported.charintegration.zip")
+        try store.exportPackage(id: "custom.shared.one", to: exportedZip)
+        let validatedExport = try IntegrationPluginStore.validatePackage(at: exportedZip)
+        try checkEqual(validatedExport.id, "custom.shared.one")
+        try store.remove(id: "custom.shared.one")
+        try store.remove(id: "custom.shared.two")
+        try store.setEnabled(true, for: "builtin.agent.pi")
+        try store.setEnabled(true, for: "builtin.agent.claudeCode")
     }
 
     func testCurrentFormatsAndUnifiedCapabilities() throws {
         let root = temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let store = try IntegrationPluginStore(directory: root)
         try store.setEnabled(false, for: "builtin.agent.pi")
-        try store.remove(id: "builtin.source.wechat")
         let registryURL = root.appendingPathComponent("registry.json")
         var registry = try JSONSerialization.jsonObject(with: Data(contentsOf: registryURL)) as! [String: Any]
         registry["schemaVersion"] = 3
@@ -139,15 +175,28 @@ struct PluginChecks {
             manifest["schemaVersion"] = 2
             records[index]["plugin"] = manifest
         }
+        // Inject retired legacy builtin.source.* entries to verify automatic upgrade pruning and state capture.
+        records.append([
+            "plugin": ["schemaVersion": 3, "id": "builtin.source.wechat", "name": "WeChat", "bundleIdentifier": "com.tencent.xinWeChat", "returnAdapter": "application"],
+            "enabled": true,
+            "isBuiltIn": true,
+        ])
+        records.append([
+            "plugin": ["schemaVersion": 3, "id": "builtin.source.tabbit", "name": "Tabbit", "bundleIdentifier": "com.tabbit-ai.Tabbit", "returnAdapter": "tabbit"],
+            "enabled": false,
+            "isBuiltIn": true,
+        ])
         registry["records"] = records
+        registry["tombstones"] = ["builtin.source.wechat"]
         try JSONSerialization.data(withJSONObject: registry).write(to: registryURL)
         let migrated = try IntegrationPluginStore(directory: root)
         try checkEqual(migrated.entries.first { $0.id == "builtin.agent.pi" }?.enabled, false)
-        try check(!migrated.entries.contains { $0.id == "builtin.source.wechat" })
+        try check(!migrated.entries.contains { $0.id.hasPrefix("builtin.source.") })
+        try checkEqual(migrated.migratedLegacySourceStates["builtin.source.tabbit"], false)
         try migrated.setEnabled(true, for: "builtin.agent.pi")
         let upgraded = try JSONSerialization.jsonObject(with: Data(contentsOf: registryURL)) as! [String: Any]
         try checkEqual(upgraded["schemaVersion"] as? Int, 3)
-        try check((upgraded["tombstones"] as! [String]).contains("builtin.source.wechat"))
+        try check(!(upgraded["tombstones"] as! [String]).contains("builtin.source.wechat"))
         for record in upgraded["records"] as! [[String: Any]] {
             try check((record["plugin"] as! [String: Any])["kind"] == nil)
         }
@@ -161,18 +210,18 @@ struct PluginChecks {
             try checkEqual(try Data(contentsOf: registryURL),packageBefore)
         }
         try check(migrated.entries.allSatisfy { $0.plugin.schemaVersion == 3 })
-        // Independent capabilities coexist on one record; observer conflicts remain enforced.
+        // Independent capabilities coexist on one record; precise return conflicts remain enforced across custom packages.
         try migrated.setEnabled(false, for: "builtin.agent.codexDesktop")
+        let customVS = root.appendingPathComponent("custom-vs.charintegration")
+        try writePackage(IntegrationPlugin(id: "custom.vscode.origin", name: "Custom VS", bundleIdentifier: "com.microsoft.VSCode", returnAdapter: .vscode), at: customVS)
+        _ = try migrated.importPackage(at: customVS)
         let package = root.appendingPathComponent("combined.charintegration")
         let combined = IntegrationPlugin(id: "custom.combined", name: "Combined",
             workEnd: .codexDesktop, bundleIdentifier: "com.microsoft.VSCode", returnAdapter: .vscode)
         try writePackage(combined, at: package)
         try expectFailure { _ = try migrated.importPackage(at: package) }
-        try migrated.setEnabled(false, for: "builtin.source.vscode")
+        try migrated.setEnabled(false, for: "custom.vscode.origin")
         _ = try migrated.importPackage(at: package)
-        try migrated.remove(id: "builtin.source.vscode")
-        try migrated.restoreBuiltIns()
-        try checkEqual(migrated.entries.first { $0.id == "builtin.source.vscode" }?.enabled, false)
         // Built-in CLI observers all share Warp without owning its generic return path.
         try checkEqual(migrated.entries.filter { $0.enabled && $0.plugin.bundleIdentifier == "dev.warp.Warp-Stable" }.count, 4)
     }

@@ -1,6 +1,6 @@
 # Char observer for DeepSeek Harness Desktop
 
-> v1.0.0 提供统一安装维护：设置 → 插件 → 工具菜单可自检、安装、更新和移除所属集成，使用当前用户 Char 稳定运行目录。以下保留手动安装步骤。详见[能力插件开发指南](../../docs/plugin-development.md)。
+> v1.1.0 内置 `deepseek-desktop.charintegration` 能力包：除设置 → 集成插件中的统一自检、安装、更新和卸载外，新增**魔法气泡（审批 + 问卷 + 短回复）**支持，在 Cordis 桌面宿主内桥接 `approval/request`（核验 `approval/decided` 落盘回执）与 `user-questions/request`（含超时后 `continued` 续答）。详见[接入事实](facts.md)与[能力插件开发指南](../../docs/plugin-development.md)。
 
 This explicit Desktop plugin supports DeepSeek Harness **0.2.0-rc.2**. It observes
 live root Sessions and writes allowlisted `ObservationEvent` metadata inside the existing Desktop runtime. It has no UI,

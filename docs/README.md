@@ -13,7 +13,7 @@
 
 | 目标 | 入口 | 可导入示例 |
 | --- | --- | --- |
-| 新客户端的监控、跳转、回城或安装维护 | [插件开发指南](plugin-development.md) / [性能要求](plugin-performance.md) | [MiniMax CLI + Desktop](../examples/integrations/minimax-code/README.md) |
+| 新客户端的监控、魔法气泡就地反馈、跳转、回城或安装维护 | [插件开发指南](plugin-development.md) / [魔法气泡指南](plugin-inline-feedback.md) / [性能要求](plugin-performance.md) | [MiniMax CLI + Desktop](../examples/integrations/minimax-code/README.md) |
 | 已有能力的名称、图标与目标应用 | [配置包格式](integration-plugin-format.md) | [配置包目录](../Resources/Integrations) |
 | 新角色、动作、主题、跟随或气泡皮肤 | [形象开发指南](appearance-development.md) / [完整 API](appearance-api.md) | [菲比](../examples/appearance/feibi/README.md) |
 | 使用开发 Agent | [三份开发指令](development-prompts.md) | 在对应目录读取 AGENTS.md 后提出需求 |
@@ -24,7 +24,7 @@
 
 ## 维护
 
-- [会话访问与就地反馈规格](specs/agent-access-and-inline-feedback.md)：运行入口、自动已查看、实验反馈及原生能力验收。
+- [会话访问与就地反馈规格](specs/agent-access-and-inline-feedback.md)：运行入口、自动已查看、魔法气泡就地反馈及原生能力验收。
 - [架构](architecture.md)、[领域术语](../CONTEXT.md)、[架构决定](adr)。
 - [新增客户端信号](new-agent-observation.md)、[准确导航边界](native-navigation-feasibility.md)、[Windows 可行性](windows-feasibility.md)。
 - [1.2.0 版本说明](release-notes-1.2.0.md)、[1.1.0 版本说明](release-notes-1.1.0.md)、[1.0.0 版本说明](release-notes-1.0.0.md)、[贡献指南](../CONTRIBUTING.md)、[安全与信任](../SECURITY.md)。

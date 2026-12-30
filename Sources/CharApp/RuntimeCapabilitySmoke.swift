@@ -7,17 +7,23 @@ extension CompanionRuntime {
     func runCapabilitySmoke() async throws {
         guard demo, let store = pluginStore, let host = capabilityHost else { throw AdapterFailure.unavailable("Fixture host missing") }
         if Bundle.main.bundleURL.pathExtension == "app" {
+            let bundleRoot = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            func belongsToBundle(_ package: URL?) -> Bool {
+                guard let package else { return false }
+                let components = package.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+                return components.count > bundleRoot.count && components.starts(with: bundleRoot)
+            }
             guard let codex = store.entries.first(where: { $0.id == "builtin.agent.codexDesktop" }),
                   codex.isBuiltIn, codex.enabled, codex.plugin.version == "0.7.1",
                   codex.plugin.adapter?.capabilities == [.monitor, .feedback, .visit],
-                  codex.packageURL?.path.hasPrefix(Bundle.main.bundleURL.path) == true else {
+                  belongsToBundle(codex.packageURL) else {
                 throw AdapterFailure.unavailable("Bundled default Codex plugin missing from runtime catalog")
             }
             print("Bundled Codex default: fresh runtime catalog, canonical identity and app-owned package passed")
             guard let pi = store.entries.first(where: { $0.id == "builtin.agent.pi" }),
                   pi.isBuiltIn, pi.enabled, pi.plugin.version == "0.3.3",
                   pi.plugin.adapter?.capabilities == [.monitor, .feedback, .intervention, .lifecycle],
-                  pi.packageURL?.path.hasPrefix(Bundle.main.bundleURL.path) == true else {
+                  belongsToBundle(pi.packageURL) else {
                 throw AdapterFailure.unavailable("Bundled default pi plugin missing from runtime catalog")
             }
             print("Bundled pi default: fresh runtime catalog, canonical identity and app-owned package passed")

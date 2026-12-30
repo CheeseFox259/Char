@@ -98,6 +98,18 @@ inspect 的安装前→安装后→更新/损坏→卸载结果合并在维护�
 
 普通请求总预算3秒，维护15秒，超时以完整请求而非每条外部命令单独累计。首次权限被拒绝时有明确结果；应用级降级不需要伪造具体起点。
 
+## 5b. feedback（魔法气泡）：请求身份、真实回执与交接竞态
+
+Agent 监控插件标准要求评估并实现可靠的原生 `feedback` 能力；仅在客户端原生接口确无回答或回执语义时，在 `facts.md` 写明技术原因并免除本节。声明 `feedback` 的包必须通过以下隔离契约快测：
+
+| 场景 | 通过条件 |
+| --- | --- |
+| 握手与停顿对齐 | `hello` 返回 `extensions:["interaction-v1"]` 与核实支持的 `feedbackKinds`；推送的 `feedback.stoppedAt` 与对应 `stopped` 事件 `timestamp` 一致 |
+| 实时核验（`feedback.check`） | 原请求待处理时 `valid:true`；请求已提交、外部已作答、客户端连接断开或适配器重启后返回 `valid:false` |
+| 单次提交与回执（`feedback.submit`） | 按 `submissionID` 幂等重放相同回执、不同参数返回 `rejected`；仅在拿到原生真实接收证据（Promise 解决、会话事件落盘、服务 `code===0` 或 Hook 子进程 `stdout` 刷新确认）后返回 `accepted` |
+| 阻塞 Hook 交接（`feedback.handoff`） | 同步阻塞式 CLI Hook 收到 `feedback.handoff` 后立即以原生回退输出退出（不冻结终端），且原请求随后 `valid:false`，绝不误标为 `accepted` |
+| 非法输入与越界拒绝 | 非法选项 ID、单选同时携带选项与非补充自填文本、超长文本均返回 `rejected` 且不破坏适配器协议流 |
+
 ## 6. 性能：分开测量并保留原始样本
 
 设计目标及实现边界统一见[性能要求](plugin-performance.md)，不要在每个插件重建一套基准框架。超出目标时做一次有针对性的替代对照，记录真实取舍。

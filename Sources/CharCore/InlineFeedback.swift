@@ -108,6 +108,25 @@ struct InlineFeedbackLifecycle {
     private var inFlight: [String: FeedbackRequestIdentity] = [:]
     private var opened: InlineFeedbackRequest?
     var window: InlineFeedbackWindow? { opened.map { request in InlineFeedbackWindow(request: request, submitting: inFlight.values.contains(FeedbackRequestIdentity(request))) } }
+    var pendingHandoffRequests: [InlineFeedbackRequest] {
+        var result: [InlineFeedbackRequest] = []
+        for record in records.values where !record.visitOnly {
+            let identity = FeedbackRequestIdentity(record.request)
+            if !inFlight.values.contains(identity) {
+                result.append(record.request)
+            }
+        }
+        result.sort { lhs, rhs in
+            if lhs.occurrence.key.workEnd != rhs.occurrence.key.workEnd {
+                return lhs.occurrence.key.workEnd < rhs.occurrence.key.workEnd
+            }
+            if lhs.occurrence.key.nativeID != rhs.occurrence.key.nativeID {
+                return lhs.occurrence.key.nativeID < rhs.occurrence.key.nativeID
+            }
+            return lhs.requestID < rhs.requestID
+        }
+        return result
+    }
     mutating func receive(_ request: InlineFeedbackRequest) {
         let key = request.occurrence.key
         guard records[key] != nil || records.count < 64 else { return }
