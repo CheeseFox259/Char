@@ -48,7 +48,10 @@ jobs:
           ditto -x -k "Char-$CHAR_VERSION-examples.zip" verify-examples
           test -f verify-examples/Examples/minimax-code-cli.charintegration/manifest.json
           test -f verify-examples/Examples/minimax-code-desktop.charintegration/manifest.json
-          test -f verify-examples/Examples/feibi.charpet/manifest.json
+          test -f verify-zip/Char.app/Contents/Resources/Skins/feibi.charpet/manifest.json
+          test -f verify-examples/Examples/antigravity-cli.charintegration/manifest.json
+          test -f verify-examples/Examples/antigravity-desktop.charintegration/manifest.json
+          test -f verify-examples/Examples/FEIBI-ASSET-NOTICES.md
           hdiutil verify "Char-$CHAR_VERSION-macos-universal.dmg"
       - name: Upload draft release
         env:

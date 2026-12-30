@@ -1,13 +1,13 @@
 # macOS 安装与发布
 
-Char v1.3.0 提供 macOS 13+ Universal 应用，包含 Apple Silicon 与 Intel 架构。日常安装直接使用 [GitHub Release](https://github.com/CheeseFox259/Char/releases/latest)，无需 Swift、Node 或本地构建。
+Char v1.4.0 提供 macOS 13+ Universal 应用，包含 Apple Silicon 与 Intel 架构。日常安装直接使用 [GitHub Release](https://github.com/CheeseFox259/Char/releases/latest)，无需 Swift、Node 或本地构建。
 
 ## 安装
 
 1. 下载 DMG，将 Char.app 拖到“应用程序”；或者解压 ZIP，将应用复制到 `/Applications/Char.app`。
 2. 首次打开可能被系统拦截。macOS 版本目前未经过 Apple 公证，首次启动可能需要在 Finder 中右键应用并选择“打开”。若系统仍拦截，打开系统设置 → 隐私与安全性，在 Char 的提示旁选择“仍要打开”。[Apple 操作说明](https://support.apple.com/guide/mac-help/mh40616/mac)。
 3. 从状态栏或桌宠右键菜单打开设置，选择语言、放置方式与提醒偏好。插件维护菜单按需安装客户端集成；安装 Char 不会自动改写客户端配置。
-4. Codex Desktop 插件默认内置；在设置主动开启实验反馈后，受支持的原生问卷与单次命令审批会在气泡内展开。系统 Python 3 可用且本地 Desktop 接口就绪时才开放提交；不可用时仍进入 Agent。
+4. Claude Code、Codex CLI / Desktop、Kimi CLI / Desktop、DeepSeek Harness Desktop 与 pi 插件均已默认内置；**魔法气泡**默认开启，在支持的客户端就绪且请求可核验时自动在气泡内展开问卷、短回复或审批；不可用时仍进入 Agent。
 5. 更新前退出旧实例，用新应用替换 `/Applications/Char.app`。配置保存在用户 Application Support/Char，不在安装包内。
 
 发行包采用 **ad hoc 签名，未 Developer ID 签名、未 Apple 公证**。严格签名校验用于检测打包完整性，不等于 Apple 已认可开发者。
@@ -21,7 +21,7 @@ Char v1.3.0 提供 macOS 13+ Universal 应用，包含 Apple Silicon 与 Intel �
 
 ## 自定义示例
 
-Release 的 `Char-1.3.0-examples.zip` 包含 MiniMax CLI、Desktop 与菲比；解压后从设置导入整个 `.charintegration` 或 `.charpet` 目录。示例也随 App 放在 `Contents/Resources/Examples`，源码见仓库对应目录。安装不会自动启用示例、运行其代码或安装客户端 Hook。
+Release 的 `Char-1.4.0-examples.zip` 包含 MiniMax CLI / Desktop、Antigravity CLI / Desktop 可导入插件包，以及菲比素材与语音许可说明（**菲比形象已随 `Char.app` 内置于 `Contents/Resources/Skins/feibi.charpet`**，无需手工导入）；解压后从设置导入或直接拖入整个 `.charintegration` 目录。安装不会自动启用示例、运行其代码或安装客户端 Hook。
 
 ## 校验与重建
 
@@ -40,4 +40,4 @@ bash scripts/check.sh
 bash scripts/package-release.sh
 ```
 
-产物在 `build/release/1.3.0/`。tag 触发 GitHub Actions，执行检查、Universal 构建、ZIP/DMG/示例校验后创建草稿；下载最终附件复验后才公开发布。Intel 架构构建与静态检查不替代 Intel 实机验收。
+产物在 `build/release/1.4.0/`。tag 触发 GitHub Actions，执行检查、Universal 构建、ZIP/DMG/示例校验后创建草稿；下载最终附件复验后才公开发布。Intel 架构构建与静态检查不替代 Intel 实机验收。

@@ -29,6 +29,7 @@
 - [新增客户端信号](new-agent-observation.md)、[准确导航边界](native-navigation-feasibility.md)、[Windows 可行性](windows-feasibility.md)。
 - [1.2.0 版本说明](release-notes-1.2.0.md)、[1.1.0 版本说明](release-notes-1.1.0.md)、[1.0.0 版本说明](release-notes-1.0.0.md)、[贡献指南](../CONTRIBUTING.md)、[安全与信任](../SECURITY.md)。
 
+- [Char 1.4.0 发布说明](release-notes-1.4.0.md)
 - [Char 1.3.0 发布说明](release-notes-1.3.0.md)
 - [气泡展开与原生反馈接入指南](plugin-inline-feedback.md)
 - [现有插件反馈能力与缺口](plugin-feedback-gaps.md)

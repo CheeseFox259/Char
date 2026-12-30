@@ -156,5 +156,5 @@ Char 严格区分**持久化用户配置**与**内存瞬态注意力记录**（�
 ### 6. 性能计量、优化记录与项目治理（映射全栈）
 
 - **性能体系**：[performance.md](../performance.md)（渲染、缓存、日志游标与子进程成本说明）、[performance-dashboard.md](../performance-dashboard.md)（设置内性能面板说明）、[performance-optimization-plan-2026-10-15.md](../performance-optimization-plan-2026-10-15.md)、[performance-optimization-results-2026-10-15.md](../performance-optimization-results-2026-10-15.md)
-- **发布记录**：[release-notes-1.0.0.md](../release-notes-1.0.0.md)、[release-notes-1.1.0.md](../release-notes-1.1.0.md)、[release-notes-1.2.0.md](../release-notes-1.2.0.md)、[release-notes-1.3.0.md](../release-notes-1.3.0.md)、[release-notes-1.3.4.md](../release-notes-1.3.4.md)
+- **发布记录**：[release-notes-1.0.0.md](../release-notes-1.0.0.md)、[release-notes-1.1.0.md](../release-notes-1.1.0.md)、[release-notes-1.2.0.md](../release-notes-1.2.0.md)、[release-notes-1.3.0.md](../release-notes-1.3.0.md)、[release-notes-1.3.4.md](../release-notes-1.3.4.md)、[release-notes-1.4.0.md](../release-notes-1.4.0.md)
 - **协作与安全**：[CONTRIBUTING.md](../../CONTRIBUTING.md)、[SECURITY.md](../../SECURITY.md)、[AGENTS.md](../../AGENTS.md)、[agents/domain.md](../agents/domain.md)、[agents/issue-tracker.md](../agents/issue-tracker.md)、[agents/triage-labels.md](../agents/triage-labels.md)
