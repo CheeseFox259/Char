@@ -10,7 +10,9 @@ import sys
 UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
 WARP_HEX = re.compile(r'[0-9a-fA-F]{32}')
 INPUT_LIMIT = 1024 * 1024
-PLUGIN_ID = 'com.char.integration.antigravity-cli'
+CLI_ID = 'com.char.integration.antigravity-cli'
+DESKTOP_ID = 'com.char.integration.antigravity-desktop'
+PLUGIN_ID = CLI_ID
 TRANSCRIPT_NAMES = ('transcript.jsonl', 'transcript_full.jsonl')
 STOP_REASONS = {
     'model_stop': 'turnEnded',
@@ -20,6 +22,8 @@ STOP_REASONS = {
     'ERROR': 'failure',
     'max_steps_exceeded': 'failure',
     'MAX_INVOCATIONS': 'failure',
+    'MAX_FORCED_INVOCATIONS': 'failure',
+    'MAX_TOKEN_BUDGET_EXCEEDED': 'failure',
     'USER_CANCELED': 'unclassified',
 }
 
@@ -43,31 +47,34 @@ def terminal_target(payload, env):
     return target
 
 
-def verify_cli_session(payload, cli_root):
+def verify_session(payload, client_root):
     native_id = payload.get('conversationId')
     if not isinstance(native_id, str) or not UUID.fullmatch(native_id):
         return None
     transcript = payload.get('transcriptPath')
     if not isinstance(transcript, str) or not transcript:
         return None
-    logs_dir = cli_root / 'brain' / native_id / '.system_generated/logs'
+    logs_dir = client_root / 'brain' / native_id / '.system_generated/logs'
     if Path(transcript) not in tuple(logs_dir / name for name in TRANSCRIPT_NAMES):
         return None
     return native_id
 
 
-def build_message(payload, hook, cli_root, timestamp, env):
-    native_id = verify_cli_session(payload, cli_root)
+verify_cli_session = verify_session
+
+
+def build_message(payload, hook, client_root, timestamp, env, work_end=CLI_ID):
+    native_id = verify_session(payload, client_root)
     if not native_id:
         return None
-    target = terminal_target(payload, env)
     base_event = {
-        'workEnd': PLUGIN_ID,
+        'workEnd': work_end,
         'nativeID': native_id,
         'timestamp': timestamp,
         'state': 'running',
-        'target': target,
     }
+    if work_end == CLI_ID:
+        base_event['target'] = terminal_target(payload, env)
     if hook == 'PreInvocation':
         return {'kind': 'event', 'event': base_event}
     if hook == 'Stop':
@@ -127,13 +134,14 @@ def fallback_output(hook):
 
 
 def main():
-    socket_path, cli_root, hook = sys.argv[1:4]
+    socket_path, client_root, hook = sys.argv[1:4]
+    work_end = sys.argv[4] if len(sys.argv) > 4 else CLI_ID
     try:
         raw = sys.stdin.buffer.read(INPUT_LIMIT + 1)
         if len(raw) <= INPUT_LIMIT:
             payload = json.loads(raw)
             timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-            message = build_message(payload, hook, Path(cli_root), timestamp, os.environ)
+            message = build_message(payload, hook, Path(client_root), timestamp, os.environ, work_end)
             if message:
                 exchange(socket_path, message)
     except (AttributeError, OSError, ValueError, TypeError, RecursionError):

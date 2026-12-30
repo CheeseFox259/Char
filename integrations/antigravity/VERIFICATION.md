@@ -1,30 +1,29 @@
 # 验证记录
 
-2026-11-25，macOS 27.0.1 arm64、Python 3.13.5、Char 1.3.4、`agy` 1.5.17。
+2026-11-27，macOS 27.0.1 arm64、Python 3.13.5、Antigravity CLI 1.5.18、Antigravity Desktop 2.35.2。CLI 的 2026-11-25 热导入记录保留；Desktop 0.1.0 已由用户完成原生验收。
 
 | 证据 | 结果 |
 | --- | --- |
-| 成品生产格式、inspect | 通过，临时目录初次自检为 `notInstalled` |
-| SDK 合成回放 | 2 条合法事件，1 个气泡，1 个待查看项；不代表原生收集 |
-| 独立适配器和真实命令 Hook | 4 组快测通过：隔离配置、Unicode/引号路径、24 条并发消息、无历史、启停、EOF / SIGTERM、所有权和备份、CLI/非 CLI 路由 |
-| `agy plugin validate --strict` | 实际 Hook 声明放入临时包装后通过，不安装该包装 |
-| 本机正在运行的 Char | PID 900 不变；设置显示 `Antigravity CLI` 启用且「配置可用」。其适配器子进程监听套接字；其他插件与删除记录不变 |
-| 用户模型轮次到气泡 | 未发模型请求；新会话 `/hooks`、自然气泡、点击回城待验收 |
+| Desktop 骨架 | 生产格式 VALID，握手与 `notInstalled` 自检通过；不视为功能完成 |
+| 两端真实适配器与 Hook 快测 | 当前修正后的实现重新运行 7 项，全部通过：Desktop 安装、事件（含 `transcript_full.jsonl` 与 `NO_TOOL_CALL`/`ERROR`/`MAX_INVOCATIONS`/`USER_CANCELED`）、停止与旧嵌套配置升级迁移，双端共享维护，CLI 并发、所有权、监控和 SIGTERM |
+| 双端并发维护 | 连续 20 次通过（初始交付时测得；共同锁与维护逻辑未改，两种卸载顺序并在单测复验通过） |
+| 两包生产格式 | `char-package-check integration` 均为 VALID，独立 ID / workEnd / clientInterface / bundle / 图标 |
+| 隔离检查 | 临时 `HOME` 中协议安装前 `notInstalled`、安装后 `ready`；`char-plugin-check inspect` 校验 `PROTOCOL VALID`（已安装真实 `hooks.json` 时因临时支持目录无所有权标记而报 `unavailable`） |
+| `agy plugin validate --strict` | CLI 与修正后 Desktop 导出的扁平 `PreInvocation` / `Stop` 声明均通过（`hooks 1`，`Validation passed`） |
+| SDK 合成回放 | 每端 2 条合法事件、1 个气泡、1 个待查看项；不代表原生收集 |
+| Desktop 原生加载与自然气泡 | 2026-11-27 首次实机因嵌套 `hooks` 包装与仅认 `transcript.jsonl` 未产生气泡；修正并重建后，用户报告重导入、更新集成、重启 App 及后续原生验收全部通过，包括自然事件、气泡、应用级点击、Ctrl+B、显式交接和热维护。证据为用户明确反馈，无独立截图或原生日志 |
 
-## 一次轻量采样
+## 一次轻量双端采样
 
-[benchmark.py](tests/benchmark.py) 用隔离配置与套接字。预热一次 Hook，15 次测 Hook 启动→退出，30 次测本地数据报发送→协议读取，空闲前再等 1 秒。
+`tests/benchmark.py` 与 `benchmark_desktop.py` 在初次构建时（修正 `expected_hooks` JSON 形状前，运行时路径与 `hook.py` 相同）使用各自隔离配置、真实适配器和 Hook。每端预热一次，15 次 Hook 启动→退出，30 次本地数据报发送→协议读取，随后连续约 20 秒空闲采样。原始结果见 `tests/benchmark-cli-result.json` 和 `benchmark-desktop-result.json`。
 
-- 常驻适配器：20.2 秒内累计 CPU 为 0.04 → 0.04 秒（`ps` 精度 0.01 秒，分辨率内低于 0.05% 单核，不是绝对零）；11 次 RSS 均为 22,832 KiB ≈ 22.3 MiB，`footprint` 显示 12 MB，均在默认目标内。
-- 按需 Hook：中位数 26.46 ms，含 Python 和 shell 启动。`start` 往返 0.79 ms；数据报→stdout p95 0.073 ms，低于 100 ms 目标，不包含模型、Char 调度或 UI 动画。
-- Char 宿主同期显示真实桌宠和设置，且期间热导入，不将宿主变化归因给单一插件；未测 Hook 峰值内存和 UI 端到端延迟。无额外常驻 `agy` 或守护进程。
+| 测量 | CLI | Desktop |
+| --- | ---: | ---: |
+| 空闲时长 / CPU 增量 | 20.240 s / 0.000 s | 20.222 s / 0.000 s |
+| 常驻 RSS | 23,008 KiB | 23,008 KiB |
+| 物理内存占用 | 13 MiB | 13 MiB |
+| Hook 启动→退出中位数 | 23.301 ms | 23.304 ms |
+| 数据报→stdout p95 | 0.080 ms | 0.074 ms |
+| start 请求 | 0.757 ms | 0.498 ms |
 
-原始样本摘录（秒、KiB、毫秒）：
-
-```text
-idle monotonic: 766885.303, 766887.316, 766889.334, 766891.355, 766893.373, 766895.392, 766897.416, 766899.437, 766901.460, 766903.481, 766905.501
-idle cpu: 0.04 × 11; idle RSS: 22832 × 11
-host context endpoints: 43937.98s/61920 KiB → 43940.13s/80576 KiB
-hook: 26.910,26.364,26.169,26.460,26.762,25.982,26.059,26.580,26.173,26.414,26.427,26.813,27.125,26.616,26.769
-push: 0.098,0.070,0.064,0.062,0.061,0.073,0.065,0.064,0.060,0.059,0.059,0.060,0.058,0.057,0.059,0.059,0.056,0.058,0.059,0.057,0.058,0.058,0.057,0.058,0.057,0.058,0.058,0.057,0.058,0.057
-```
+两端合计启用时是两个独立 Python 进程，上述内存数值需分别计算，不能把共享源码当作共享内存。CPU 为同一进程采样区间的累计差分，RSS 含共享映射。测量不包含模型、Char 调度、UI 动画或真实桌面事件；Hook 进程峰值内存未测。没有额外常驻 Antigravity 或守护进程。

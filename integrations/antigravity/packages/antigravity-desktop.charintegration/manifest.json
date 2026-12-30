@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 3,
+  "id": "com.char.integration.antigravity-desktop",
+  "name": "Antigravity Desktop",
+  "version": "0.2.1",
+  "summary": "监控 Antigravity Desktop 桌面会话（运行、结束、失败与提问提醒）",
+  "sharedGroup": "com.google.antigravity",
+  "setupHint": "安装或更新后请正常退出并重新打开 Antigravity Desktop 以加载最新 Hook。",
+  "bundleIdentifier": "com.google.antigravity",
+  "clientInterface": "desktop",
+  "workEnd": "com.char.integration.antigravity-desktop",
+  "icon": "icons/client.png",
+  "returnAdapter": "application",
+  "adapter": {
+    "protocolVersion": 1,
+    "runtime": "python3",
+    "entrypoint": "adapter.py",
+    "capabilities": [
+      "monitor",
+      "lifecycle"
+    ],
+    "configuration": {}
+  }
+}

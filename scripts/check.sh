@@ -26,6 +26,7 @@ swift run char-package-check integration integrations/kimi/packages/kimi-cli.cha
 python3 -m unittest discover -s integrations/kimi/tests
 python3 integrations/antigravity/build-packages.py
 swift run char-package-check integration integrations/antigravity/packages/antigravity-cli.charintegration
+swift run char-package-check integration integrations/antigravity/packages/antigravity-desktop.charintegration
 python3 -m unittest discover -s integrations/antigravity/tests
 swift run char-plugin-checks
 swift run char-core-checks

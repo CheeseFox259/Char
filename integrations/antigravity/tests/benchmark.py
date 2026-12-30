@@ -40,13 +40,15 @@ def measure(case):
         case.event('running')
 
     push_ms = []
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
-        client.connect(str(path))
-        for _ in range(30):
-            start = time.monotonic()
-            client.send(packet)
-            case.event('running')
-            push_ms.append((time.monotonic() - start) * 1000)
+    wire_msg = (json.dumps({'kind': 'event', 'event': {'workEnd': case.env['CHAR_WORK_END'], **event}}, separators=(',', ':')) + '\n').encode()
+    for _ in range(30):
+        start = time.monotonic()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(path))
+            client.sendall(wire_msg)
+            client.recv(1024)
+        case.event('running')
+        push_ms.append((time.monotonic() - start) * 1000)
 
     time.sleep(1)
     idle = []

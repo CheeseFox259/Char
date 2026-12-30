@@ -101,7 +101,7 @@ CLI 支持 **Warp** 和 **Warp + tmux**。其他终端也可通过自定义插�
 
 [MiniMax CLI/Desktop 示例](examples/integrations/minimax-code/README.md)包含成品包和源码。详细接口与零依赖 Python/Node SDK 见 [插件开发指南](docs/plugin-development.md)。第三方插件会运行本机代码，请仅导入可信来源。
 
-[Antigravity CLI 插件](integrations/antigravity/README.md)提供独立可导入包（`0.2.1`），支持终端版 `agy`（兼容 `1.6.4`+ `transcript_full.jsonl`）的运行、轮次结束/失败与 `ask_question` 提问提醒及 Warp 精准跳转，无需重装 Char。
+[Antigravity CLI / Desktop 插件](integrations/antigravity/README.md)提供独立可导入双包（`0.2.1`），支持终端版 `agy`（兼容 `1.6.4`+ `transcript_full.jsonl` 与 Warp 精准跳转）和桌面版 `Antigravity.app` 的运行、轮次结束/失败与 `ask_question` 提问提醒，无需重装 Char。
 
 ### Lounge (Cuckoo) 桥接（开发版）
 
