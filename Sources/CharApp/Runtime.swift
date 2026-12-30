@@ -165,6 +165,7 @@ actor ObservationWorker {
     private var tickRequested = false
     private var tickScheduled = false
     private var focusMonitor: ForegroundFocusMonitor?
+    private var crossDisplayClickMonitor: Any?
     private var displaySettleTimer: Timer?
     private var lastDisplaySnapshot: ForegroundDisplaySnapshot?
     private var statusBar: StatusBarController?
@@ -218,7 +219,14 @@ actor ObservationWorker {
         PerformanceWork.stage("init.plugins")
         let uiImages = DecodedImageCache(budget:2*1024*1024)
         interfaceImages = uiImages
-        skinStore = try? PetSkinStore(directory: directory.appendingPathComponent("skins"),interfaceImages:uiImages)
+        let bundledSkins: [URL] = demo ? [] : (Bundle.main.resourceURL.map {
+            [$0.appendingPathComponent("Skins/feibi.charpet")].filter { FileManager.default.fileExists(atPath: $0.path) }
+        } ?? [])
+        skinStore = try? PetSkinStore(
+            directory: directory.appendingPathComponent("skins"),
+            bundledPackageURLs: bundledSkins,
+            interfaceImages: uiImages
+        )
         presetStore = try? AppearancePresetStore(directory: directory.appendingPathComponent("presets"))
         PerformanceWork.stage("init.skins")
         let loaded: CharSettings
@@ -338,6 +346,10 @@ actor ObservationWorker {
         deadlineTimer?.invalidate(); deadlineTimer = nil
         displaySettleTimer?.invalidate(); displaySettleTimer = nil
         focusMonitor?.stop(); focusMonitor = nil
+        if let crossDisplayClickMonitor {
+            NSEvent.removeMonitor(crossDisplayClickMonitor)
+            self.crossDisplayClickMonitor = nil
+        }
         hookFileWatcher?.cancel(); hookFileWatcher = nil
         hookDirectoryWatcher?.cancel(); hookDirectoryWatcher = nil
         quickCommandShortcut.setEnabled(false)
@@ -1011,6 +1023,23 @@ actor ObservationWorker {
         }
         focusMonitor = monitor
         monitor.start()
+        if crossDisplayClickMonitor == nil {
+            crossDisplayClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, NSScreen.screens.count > 1, let panel = self.panel else { return }
+                    let point = NSEvent.mouseLocation
+                    guard !panel.frame.contains(point),
+                          let clickedScreen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
+                          self.displayKey(clickedScreen) != self.currentDisplay else { return }
+                    // Refresh snapshot immediately (and once after window-activation settles) when clicking another monitor,
+                    // even if the clicked app was already frontmost.
+                    self.focusMonitor?.refreshNow()
+                    if self.displaySettleTimer == nil {
+                        self.scheduleDisplaySettleConfirmation(delay: 0.12)
+                    }
+                }
+            }
+        }
     }
     @objc private func workspaceActivated() {
         scheduleObservationTick()

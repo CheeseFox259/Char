@@ -285,6 +285,34 @@ import zlib
     assert(afterDeleteResolved.bubbles.shell == nil)
     assert(afterDeleteResolved.effects.edgeBoundary?.color == "#7BD8FF", "other mixed slots must survive deletion")
 
+    // Built-in bundled appearance packages load automatically, prune redundant user-dir copies, refuse deletion, and restore after override
+    let builtInUserDir = root.appendingPathComponent("builtin-user-skins", isDirectory: true)
+    try fm.createDirectory(at: builtInUserDir, withIntermediateDirectories: true)
+    try fm.copyItem(at: soundPkg, to: builtInUserDir.appendingPathComponent("studio.chime-pack.charpet"))
+    let builtInStore = try PetSkinStore(directory: builtInUserDir, bundledPackageURLs: [soundPkg])
+    assert(builtInStore.isBuiltIn(id: "studio.chime-pack") && !builtInStore.hasUserOverride(id: "studio.chime-pack"),
+           "identical user-dir copy of built-in package should be auto-pruned in favor of bundled built-in")
+    assert(!fm.fileExists(atPath: builtInUserDir.appendingPathComponent("studio.chime-pack.charpet").path))
+    do {
+        try builtInStore.delete(id: "studio.chime-pack")
+        assertionFailure("pure built-in package must refuse deletion")
+    } catch PetSkinError.cannotDeleteDefault {}
+
+    let overridePkg = root.appendingPathComponent("chime-override.charpet", isDirectory: true)
+    try fm.copyItem(at: soundPkg, to: overridePkg)
+    var overrideManifestObj = soundManifest
+    overrideManifestObj["version"] = "2.0.0"
+    overrideManifestObj["name"] = "Chime Pack Custom"
+    try JSONSerialization.data(withJSONObject: overrideManifestObj, options: [.prettyPrinted])
+        .write(to: overridePkg.appendingPathComponent("manifest.json"))
+    _ = try builtInStore.importPackage(at: overridePkg, replacingExisting: true)
+    assert(builtInStore.hasUserOverride(id: "studio.chime-pack"))
+    assert(builtInStore.skins.first(where: { $0.id == "studio.chime-pack" })?.name == "Chime Pack Custom")
+    try builtInStore.delete(id: "studio.chime-pack")
+    assert(!builtInStore.hasUserOverride(id: "studio.chime-pack"))
+    assert(builtInStore.skins.first(where: { $0.id == "studio.chime-pack" })?.name == "Chime Pack",
+           "deleting user override must restore bundled built-in appearance")
+
     // Reject empty v3 modules object
     let invalidEmpty = root.appendingPathComponent("empty.charpet", isDirectory: true)
     try fm.createDirectory(at: invalidEmpty, withIntermediateDirectories: true)

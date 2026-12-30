@@ -180,6 +180,8 @@ public final class PetSkinStore {
     )
 
     public let directory: URL
+    private var builtInPackages: [String: URL] = [:]
+    private var builtInCatalog: [String: PetSkinManifest] = [:]
     private var packages: [String: URL] = [:]
     private var catalogByID: [String: PetSkinManifest] = [defaultID: defaultSkin]
     private var preparedCompositions: [String: ResolvedAppearance] = [:]
@@ -202,6 +204,11 @@ public final class PetSkinStore {
     }
     public func releaseImageCache() { images.removeAll() }
     public func packageDirectoryURL(for id: String) -> URL? { packages[id] }
+    public func isBuiltIn(id: String) -> Bool { id == Self.defaultID || builtInCatalog[id] != nil }
+    public func hasUserOverride(id: String) -> Bool {
+        guard id != Self.defaultID, let builtInURL = builtInPackages[id], let activeURL = packages[id] else { return false }
+        return activeURL.standardizedFileURL != builtInURL.standardizedFileURL
+    }
 
     private struct Selection: Codable {
         let selectedID: String
@@ -213,6 +220,7 @@ public final class PetSkinStore {
 
     public init(
         directory: URL,
+        bundledPackageURLs: [URL] = [],
         imageCacheBudget: Int = 16 * 1024 * 1024,
         interfaceImages: DecodedImageCache = DecodedImageCache(budget: 2 * 1024 * 1024)
     ) throws {
@@ -221,17 +229,38 @@ public final class PetSkinStore {
         self.directory = directory.standardizedFileURL
         let fm = FileManager.default
         try fm.createDirectory(at: self.directory, withIntermediateDirectories: true)
+
+        // 1. Register read-only built-in bundled appearances first.
+        for rawURL in bundledPackageURLs {
+            let url = rawURL.standardizedFileURL
+            guard url.pathExtension == "charpet",
+                  let (manifest, _) = try? Self.validateAndNormalizeDirectory(at: url),
+                  manifest.id != Self.defaultID, builtInCatalog[manifest.id] == nil else { continue }
+            builtInPackages[manifest.id] = url
+            builtInCatalog[manifest.id] = manifest
+            packages[manifest.id] = url
+            catalogByID[manifest.id] = manifest
+        }
+
+        // 2. Scan user-installed packages; auto-prune redundant or legacy pre-built-in duplicates.
         for url in try fm.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)
             where url.pathExtension == "charpet" {
-            // A damaged installed package must not prevent the built-in pet from loading.
+            // A damaged installed package must not prevent built-in pets from loading.
             guard let (manifest, upgradedData) = try? Self.validateAndNormalizeDirectory(at: url),
-                  manifest.id != Self.defaultID, packages[manifest.id] == nil else { continue }
+                  manifest.id != Self.defaultID else { continue }
+            if let builtIn = builtInCatalog[manifest.id] {
+                if manifest.version == nil || manifest.version == builtIn.version {
+                    try? fm.removeItem(at: url)
+                    continue
+                }
+            } else if packages[manifest.id] != nil {
+                continue
+            }
             if let upgradedData {
                 try? upgradedData.write(to: url.appendingPathComponent("manifest.json"), options: .atomic)
             }
-            packages[manifest.id] = url
+            packages[manifest.id] = url.standardizedFileURL
             catalogByID[manifest.id] = manifest
-            skins.append(manifest)
         }
         rebuildSortedSkins()
         if let data = try? Data(contentsOf: self.directory.appendingPathComponent("selection.json")),
@@ -594,7 +623,23 @@ public final class PetSkinStore {
 
     public func delete(id: String) throws {
         guard id != Self.defaultID else { throw PetSkinError.cannotDeleteDefault }
+        if builtInCatalog[id] != nil, !hasUserOverride(id: id) {
+            throw PetSkinError.cannotDeleteDefault
+        }
         guard let url = packages[id] else { throw PetSkinError.unknownSkin }
+        if let builtInURL = builtInPackages[id], let builtInManifest = builtInCatalog[id] {
+            try FileManager.default.removeItem(at: url)
+            packages[id] = builtInURL
+            catalogByID[id] = builtInManifest
+            if selectedSkin.id == id {
+                selectedSkin = builtInManifest
+            }
+            rebuildSortedSkins()
+            invalidatePreparedCaches()
+            images.remove(owner: id)
+            interfaceImages.remove(owner: "skin/" + id)
+            return
+        }
         var nextSlots = slotSelection
         nextSlots.sanitizeRemovedPackage(id)
         if nextSlots != slotSelection {

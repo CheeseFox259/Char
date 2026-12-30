@@ -22,6 +22,7 @@ mkdir -p "$destination/Skins"
 for skin in "$repo_root"/Resources/Skins/*.charpet; do
     copy_resource "$skin" "$destination/Skins/$(basename "$skin")"
 done
+copy_resource "$repo_root/examples/appearance/feibi/packages/feibi.charpet" "$destination/Skins/feibi.charpet"
 python3 "$repo_root/integrations/claude/build-packages.py"
 copy_resource "$repo_root/integrations/claude/packages/claude-code.charintegration" "$destination/Integrations/claude-code.charintegration"
 python3 "$repo_root/integrations/codex/build-packages.py"
@@ -39,7 +40,6 @@ find "$destination" -name AGENTS.md -delete
 mkdir -p "$destination/Examples"
 copy_resource "$repo_root/examples/integrations/minimax-code/packages/minimax-code-cli.charintegration" "$destination/Examples/minimax-code-cli.charintegration"
 copy_resource "$repo_root/examples/integrations/minimax-code/packages/minimax-code-desktop.charintegration" "$destination/Examples/minimax-code-desktop.charintegration"
-copy_resource "$repo_root/examples/appearance/feibi/packages/feibi.charpet" "$destination/Examples/feibi.charpet"
 cp "$repo_root/examples/appearance/feibi/ASSET-NOTICES.md" "$destination/Examples/FEIBI-ASSET-NOTICES.md"
 cp "$repo_root/examples/appearance/feibi/audio/LICENSE-CC-BY-NC-SA-4.0.txt" "$destination/Examples/FEIBI-AUDIO-LICENSE.txt"
 bash "$repo_root/scripts/copy-native-integrations.sh" "$destination/NativeIntegrations"

@@ -133,7 +133,16 @@ import Foundation
             return CGRect(origin: position, size: size)
         }()
 
-        let bounds = DisplayFocusGeometry.windowBounds(axBounds: axBounds, processID: processID, windows: {
+        var count: UInt32 = 0
+        var displays: [DisplayGeometry] = []
+        if CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 {
+            var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+            if CGGetActiveDisplayList(count, &ids, &count) == .success {
+                displays = ids.prefix(Int(count)).map { DisplayGeometry(id: $0, bounds: CGDisplayBounds($0)) }
+            }
+        }
+
+        let bounds = DisplayFocusGeometry.windowBounds(axBounds: axBounds, processID: processID, displays: displays, windows: {
             let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
             return list.compactMap { window in
                 guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -141,19 +150,12 @@ import Foundation
                       let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
                       let dict = window[kCGWindowBounds as String] as? [String: CGFloat],
                       let rect = CGRect(dictionaryRepresentation: dict as CFDictionary) else { return nil }
-                return WindowGeometry(processID: pid, number: number, layer: layer, bounds: rect)
+                let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+                return WindowGeometry(processID: pid, number: number, layer: layer, bounds: rect, alpha: alpha)
             }
         }())
 
-        var count: UInt32 = 0
-        var displayID: UInt32?
-        if let bounds, CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 {
-            var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-            if CGGetActiveDisplayList(count, &ids, &count) == .success {
-                let displays = ids.prefix(Int(count)).map { DisplayGeometry(id: $0, bounds: CGDisplayBounds($0)) }
-                displayID = DisplayFocusGeometry.displayID(for: bounds, displays: displays)
-            }
-        }
+        let displayID = bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: displays) }
         return ForegroundDisplaySnapshot(
             processID: processID,
             bounds: bounds,

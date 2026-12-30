@@ -19,10 +19,11 @@ import Foundation
     public func foregroundDisplay() -> ForegroundDisplaySnapshot? {
         guard let identity = foregroundApplication() else { return nil }
         displayQueries += 1
+        let active = activeDisplays()
         let bounds = DisplayFocusGeometry.windowBounds(axBounds: focusedWindowBounds(processID: identity.processID),
-            processID: identity.processID, windows: displayFallbackWindows())
+            processID: identity.processID, displays: active, windows: displayFallbackWindows())
         return ForegroundDisplaySnapshot(processID: identity.processID, bounds: bounds,
-            displayID: bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: activeDisplays()) },
+            displayID: bounds.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: active) },
             observedAt: ProcessInfo.processInfo.systemUptime)
     }
 
@@ -46,7 +47,8 @@ import Foundation
                   let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
                   let dictionary = window[kCGWindowBounds as String] as? [String: CGFloat],
                   let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
-            return WindowGeometry(processID: pid, number: number, layer: layer, bounds: bounds)
+            let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            return WindowGeometry(processID: pid, number: number, layer: layer, bounds: bounds, alpha: alpha)
         }
     }
 
@@ -61,15 +63,17 @@ import Foundation
         let bundleID = identity.bundleIdentifier, pid = identity.processID
         // Read geometry and numeric IDs only. Window titles and contents are never requested.
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let active = activeDisplays()
         let geometry = windows.compactMap { window -> WindowGeometry? in
             guard let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let number = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
                   let dictionary = window[kCGWindowBounds as String] as? [String: CGFloat],
                   let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return nil }
-            return WindowGeometry(processID: pid, number: number, layer: layer, bounds: bounds)
+            let alpha = (window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            return WindowGeometry(processID: pid, number: number, layer: layer, bounds: bounds, alpha: alpha)
         }
-        guard let focusedBounds = DisplayFocusGeometry.windowBounds(axBounds: focusedWindowBounds(processID: pid), processID: pid, windows: geometry) else {
+        guard let focusedBounds = DisplayFocusGeometry.windowBounds(axBounds: focusedWindowBounds(processID: pid), processID: pid, displays: active, windows: geometry) else {
             return ForegroundSnapshot(bundleIdentifier: bundleID, processID: pid)
         }
         let matches = windows.filter { window in

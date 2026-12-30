@@ -2,6 +2,8 @@
 import math
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from motifs import draw_spectro_star
+
 
 def matrix(pose, ss, pivot):
     """Forward map from canvas coordinates to canvas coordinates, at SS scale."""
@@ -31,18 +33,41 @@ def rounded_tile(size, inset, radius, top, bottom):
     return tile
 
 
-def build_icon(rest_image, canvas, size=512):
-    """Static software icon: same peek language as the host, sized for 18 px.
-
-    The user asked for the host's peek composition (rounded gradient tile, screen
-    edge line, the same character), so those proportions are kept; the character
-    is then scaled up until the hat and eyes still read in an 18 px menu bar.
+def build_icon(rest_image, canvas, size=512, palette="day"):
+    """Static software icon: same peek language as the host, sized for 18 px,
+    enriched with subtle Rinascita Spectro star & themed screen-edge line.
     """
     inset = int(round(size * 0.078))
     radius = int(round(size * 0.213))
     edge_x = int(round(size * 0.762))
     w = int(round(size * 0.86))
-    tile = rounded_tile(size, inset, radius, (0.97, 0.98, 1.00), (0.88, 0.93, 0.99))
+
+    if palette == "night":
+        top_c, bot_c = (0.17, 0.20, 0.34), (0.11, 0.13, 0.24)
+        edge_main = (158, 174, 238, 165)
+        edge_hi = (224, 232, 255, 220)
+        star_col = (214, 200, 255, 215)
+    elif palette == "chupi":
+        top_c, bot_c = (1.00, 0.98, 0.93), (0.98, 0.91, 0.93)
+        edge_main = (242, 184, 98, 155)
+        edge_hi = (255, 250, 236, 225)
+        star_col = (246, 188, 78, 225)
+    else:
+        top_c, bot_c = (0.98, 0.99, 1.00), (0.89, 0.94, 1.00)
+        edge_main = (133, 158, 198, 135)
+        edge_hi = (255, 250, 232, 220)
+        star_col = (244, 198, 92, 215)
+
+    tile = rounded_tile(size, inset, radius, top_c, bot_c)
+
+    # Subtle Shamir 4-point Spectro star emblem in upper-right sanctuary margin
+    star_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(star_layer)
+    sx = int(round(size * 0.848))
+    sy = int(round(size * 0.225))
+    sr = max(8, int(round(size * 0.036)))
+    draw_spectro_star(sd, sx, sy, sr, fill=star_col, inner_r=sr * 0.30)
+    tile.alpha_composite(star_layer)
 
     src = rest_image.resize((canvas, canvas), Image.LANCZOS).rotate(90, expand=True, resample=Image.BICUBIC)
     src = src.resize((w, w), Image.LANCZOS)
@@ -61,6 +86,8 @@ def build_icon(rest_image, canvas, size=512):
     tile.alpha_composite(Image.composite(body, empty, clip_mask))
 
     draw = ImageDraw.Draw(tile)
-    draw.rectangle([edge_x, inset, edge_x + 3, size - inset], fill=(133, 153, 184, 115))
-    draw.rectangle([edge_x + 3, inset, edge_x + 7, size - inset], fill=(255, 255, 255, 204))
+    lw1 = max(2, int(round(size * 0.0035)))
+    lw2 = max(2, int(round(size * 0.0045)))
+    draw.rectangle([edge_x, inset, edge_x + lw1, size - inset], fill=edge_main)
+    draw.rectangle([edge_x + lw1, inset, edge_x + lw1 + lw2, size - inset], fill=edge_hi)
     return tile

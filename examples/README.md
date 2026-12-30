@@ -12,7 +12,7 @@
 
 - MiniMax CLI：[完整插件包](integrations/minimax-code/packages/minimax-code-cli.charintegration)。
 - MiniMax Desktop：[完整插件包](integrations/minimax-code/packages/minimax-code-desktop.charintegration)。
-- 菲比：[完整形象包](appearance/feibi/packages/feibi.charpet)。
+- 菲比（已随 `Char.app` 内置，仓库提供完整可复现源码与独立包）：[完整形象包](appearance/feibi/packages/feibi.charpet)。
 
 从 Char 侧边栏设置（或直接将包目录 / `.zip` 拖入设置窗口）即可导入。客户端插件的安装、重载和逐端验收见 [MiniMax 操作步骤](integrations/minimax-code/USER-ACCEPTANCE.md)；形象的使用见 [菲比操作步骤](appearance/feibi/USER-ACCEPTANCE.md)。MiniMax 日常试用无需构建源码。
 

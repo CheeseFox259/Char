@@ -983,13 +983,21 @@ struct AppearanceSettingsView: View {
                                 }
 
                                 VStack(alignment: .leading, spacing: 3) {
+                                    let isBuiltInPkg = runtime.skinStore?.isBuiltIn(id: pkg.id) == true
+                                    let isOverriddenBuiltIn = runtime.skinStore?.hasUserOverride(id: pkg.id) == true
                                     HStack(spacing: 6) {
                                         Text(pkg.name).font(.subheadline.weight(.semibold))
                                         if let ver = pkg.version, !ver.isEmpty {
                                             Text("v\(ver)").font(.caption2).foregroundStyle(.secondary)
                                         }
+                                        Text(isBuiltInPkg && !isOverriddenBuiltIn ? l("内置", "Built-in") : (isOverriddenBuiltIn ? l("已覆盖内置", "Overridden") : l("外部导入", "Imported")))
+                                            .font(.system(size: 10, weight: .medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background((isBuiltInPkg && !isOverriddenBuiltIn ? Color.secondary : Color.purple).opacity(0.14), in: Capsule())
+                                            .foregroundStyle(isBuiltInPkg && !isOverriddenBuiltIn ? Color.secondary : Color.purple)
                                         if let author = pkg.author, !author.isEmpty {
-                                            Text("· \(author)").font(.caption2).foregroundStyle(.secondary)
+                                            Text("· \(author)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                     }
                                     HStack(spacing: 4) {
@@ -1017,13 +1025,24 @@ struct AppearanceSettingsView: View {
                                     .controlSize(.small)
                                 }
 
-                                Button(role: .destructive) {
-                                    runtime.deleteSkin(pkg.id)
-                                } label: {
-                                    Image(systemName: "trash")
+                                if runtime.skinStore?.isBuiltIn(id: pkg.id) == true {
+                                    if runtime.skinStore?.hasUserOverride(id: pkg.id) == true {
+                                        Button {
+                                            runtime.deleteSkin(pkg.id)
+                                        } label: {
+                                            Label(l("恢复内置", "Restore"), systemImage: "arrow.uturn.backward.circle")
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                } else {
+                                    Button(role: .destructive) {
+                                        runtime.deleteSkin(pkg.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel(l("删除 \(pkg.name)", "Delete \(pkg.name)"))
                                 }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel(l("删除 \(pkg.name)", "Delete \(pkg.name)"))
                             }
                             .padding(10)
                             .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))

@@ -130,6 +130,15 @@ import ServiceManagement
         let overlay = WindowGeometry(processID: 40, number: 7, layer: 3, bounds: left.bounds)
         let empty = WindowGeometry(processID: 40, number: 8, layer: 0, bounds: .zero)
         assert(DisplayFocusGeometry.windowBounds(axBounds: nil, processID: 40, windows: [overlay, empty, front]) == front.bounds, "ignore overlays and empty windows")
+        // macOS native fullscreen places an invisible/off-display NSToolbarFullScreenWindow (layer 0, alpha 0, y = -32..0)
+        // ahead of the real fullscreen window in CGWindowList z-order; it must never hide the real display.
+        let hiddenFullscreenToolbar = WindowGeometry(processID: 40, number: 9, layer: 0, bounds: CGRect(x: 150, y: -32, width: 100, height: 32), alpha: 0)
+        let offDisplayStrip = WindowGeometry(processID: 40, number: 10, layer: 0, bounds: CGRect(x: 150, y: -32, width: 100, height: 32), alpha: 1)
+        assert(DisplayFocusGeometry.windowBounds(axBounds: nil, processID: 40, windows: [hiddenFullscreenToolbar, front]) == front.bounds,
+               "invisible alpha=0 layer-0 helper windows must not shadow the main window")
+        let resolvedFullscreen = DisplayFocusGeometry.windowBounds(axBounds: nil, processID: 40, displays: [left, right], windows: [offDisplayStrip, front])
+        assert(resolvedFullscreen == front.bounds && resolvedFullscreen.flatMap { DisplayFocusGeometry.displayID(for: $0, displays: [left, right]) } == 2,
+               "off-display fullscreen titlebar companion window must not yield nil displayID")
         assert(DisplayFocusGeometry.displayID(for: CGRect(x: 300, y: 0, width: 10, height: 10), displays: [left, right]) == nil, "offscreen windows do not follow a guessed display")
         let apps = MockApps()
         let tabbit = MockTabbit()
